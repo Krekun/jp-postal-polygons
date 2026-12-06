@@ -61,7 +61,7 @@
    - **理由**: 両データは公式アーカイブが提供されており、また MLIT 利用約款等の再配布・利用上の制限への配慮およびリポジトリ・リリース肥大化防止のため。
    - これらについては **公式取得 URL・取得コマンド／手順・原本ファイルの SHA-256 ハッシュおよびサイズを記録したマニフェスト（`data/manifest.json` 等）のみを公開**します。
 3. **利用者が原本を再取得・検証する手順**
-   - **特定リリース（例：`v2026.12`）を厳密に再現する場合**: 日本郵便の `utf_ken_all.zip` は毎月同一 URL で上書きされるため、先に GitHub Releases にアーカイブされている `utf_ken_all_2026.12.zip` を取得してリリース同梱マニフェスト（`manifest_v2026.12.json`）の SHA-256 を検証したうえで `data/raw/utf_ken_all.zip` に配置し、その後に `uv run jp-postal fetch --region all_japan --include-oaza`（`--force` なし）を実行して e-Stat・MLIT データを取得してください（既存の有効な `data/raw/utf_ken_all.zip` は上書きされません）。
+   - **特定リリース（例：`v2026.12`）を厳密に再現する場合**: 日本郵便の `utf_ken_all.zip` は毎月同一 URL で上書きされるため、先に GitHub Releases にアーカイブされている `utf_ken_all_2026.12.zip` を取得してリリース同梱マニフェスト（`manifest_v2026.12.json`）の SHA-256 を検証したうえで `data/raw/utf_ken_all.zip` に配置し、その後に `uv run jp-postal fetch --region all_japan --include-oaza`（`--force` なし）を実行して e-Stat・MLIT データを取得してください（既存の有効な `data/raw/utf_ken_all.zip` は上書きされません）。なお `jp-postal fetch` は取得結果を `data/manifest.json` へ上書き記録するため、取得後に `git diff --exit-code data/manifest.json`（または `manifest_v2026.12.json` との SHA-256 比較）を実行して e-Stat・MLIT の一次データも `v2026.12` と同一であることを確認できます。
    - **最新月次データで新規取得する場合**: `uv run jp-postal fetch` コマンドにより公式配布元から取得し、`data/manifest.json` の SHA-256 チェックサムで同一性を記録・検証できます。
 
 ---

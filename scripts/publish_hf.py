@@ -253,6 +253,11 @@ def validate_staging_dir(staging_dir: Path) -> ValidationSummary:
             data_file_paths.append(rel_path)
 
     all_files = sorted(p for p in staging_dir.rglob("*") if p.is_file())
+    actual_rel_files = {p.relative_to(staging_dir).as_posix() for p in all_files}
+    expected_rel_files = set(REQUIRED_HF_FILES)
+    if actual_rel_files != expected_rel_files:
+        extra = sorted(actual_rel_files - expected_rel_files)
+        raise ValueError(f"Unexpected extra files in {staging_dir}: {', '.join(extra)}")
     total_bytes = sum(p.stat().st_size for p in all_files)
 
     return ValidationSummary(
@@ -302,6 +307,7 @@ def publish_hf(
 
     api = hf_hub.HfApi()
     msg = commit_message or f"Release {tag}"
+    api.create_repo(repo_id=repo, repo_type="dataset", exist_ok=True)
     api.upload_folder(
         repo_id=repo,
         repo_type="dataset",

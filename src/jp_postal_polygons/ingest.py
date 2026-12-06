@@ -403,7 +403,10 @@ def _verify_entry(entry: object, label: str) -> None:
     if not isinstance(rel_path, str) or not isinstance(expected_sha, str):
         raise ValueError(f"Malformed manifest entry for {label}: {entry}")
 
-    file_path = ROOT_DIR / Path(rel_path)
+    root_resolved = ROOT_DIR.resolve()
+    file_path = (root_resolved / Path(rel_path)).resolve()
+    if not file_path.is_relative_to(root_resolved):
+        raise ValueError(f"Manifest path escapes repository root ({label}): {rel_path}")
     if not file_path.is_file():
         raise ValueError(f"Missing manifest file ({label}): {rel_path}")
 

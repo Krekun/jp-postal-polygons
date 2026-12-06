@@ -1627,10 +1627,10 @@ def benchmark_row_groups(
                 con = duckdb.connect(":memory:")
                 try:
                     row = con.execute(
-                        f"SELECT COUNT(*) FROM read_parquet('{tmp_path.as_posix()}') "
+                        "SELECT COUNT(*) FROM read_parquet(?) "
                         "WHERE bbox.xmin <= ? AND bbox.xmax >= ? "
                         "AND bbox.ymin <= ? AND bbox.ymax >= ?",
-                        [q_xmax, q_xmin, q_ymax, q_ymin],
+                        [tmp_path.as_posix(), q_xmax, q_xmin, q_ymax, q_ymin],
                     ).fetchone()
                     filtered_rows = row[0] if row is not None else 0
                 finally:

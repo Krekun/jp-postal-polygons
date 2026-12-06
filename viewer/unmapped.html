@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>地図にできていない郵便番号の一覧 | jp-postal-polygons</title>
   <meta name="description" content="全国7桁郵便番号のうち地図化できていない郵便番号（今後対応予定・元データの制約・地図の対象外）を検索・CSV出力できる監査ビューア。" />
-  <link rel="canonical" href="https://postal-data.kuretan-lab.com/unmapped.html" />
+  <link rel="canonical" href="https://postal-data.kuretan-lab.com/unmapped" />
   <meta property="og:site_name" content="jp-postal-polygons" />
   <meta property="og:title" content="地図にできていない郵便番号の一覧 | jp-postal-polygons" />
   <meta property="og:description" content="全国120,882件の郵便番号のうち未解決・対象外となった理由を検索・フィルタ・CSV出力で確認できます。" />
   <meta property="og:type" content="website" />
-  <meta property="og:url" content="https://postal-data.kuretan-lab.com/unmapped.html" />
+  <meta property="og:url" content="https://postal-data.kuretan-lab.com/unmapped" />
   <meta property="og:locale" content="ja_JP" />
   <meta name="twitter:card" content="summary" />
   <link rel="stylesheet" href="shared.css" />
@@ -529,7 +529,11 @@
             fmtPostcode(it.postcode),
             it.town,
             it.hint,
-          ].map((val) => `"${String(val ?? "").replace(/"/g, "\"\"")}"`);
+          ].map((val) => {
+            const str = String(val ?? "");
+            const safe = /^[\t\r ]*[=+\-@]/.test(str) ? `'${str}` : str;
+            return `"${safe.replace(/"/g, "\"\"")}"`;
+          });
           lines.push(row.join(","));
         });
         const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8;" });

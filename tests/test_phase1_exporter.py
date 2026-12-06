@@ -265,3 +265,22 @@ def test_get_git_commit_env_override_and_whitespace_fallback(
     monkeypatch.setattr(exporter.subprocess, "run", _mock_git)
     assert exporter._get_git_commit() == "abc123def456"
     assert called is True
+
+
+def test_benchmark_row_groups_parameterizes_parquet_path_with_quotes(tmp_path: Path) -> None:
+    import pyarrow as pa
+
+    tbl = pa.table(
+        {
+            "postal_code": ["1000001", "1000002"],
+            "bbox": [
+                {"xmin": 139.70, "ymin": 35.68, "xmax": 139.71, "ymax": 35.69},
+                {"xmin": 139.72, "ymin": 35.68, "xmax": 139.73, "ymax": 35.69},
+            ],
+        }
+    )
+    quoted_work_dir = tmp_path / "dir'with'quotes"
+    quoted_work_dir.mkdir(parents=True)
+    results = exporter.benchmark_row_groups(tbl, quoted_work_dir, sizes=(2048,))
+    assert len(results) == 1
+    assert results[0]["bbox_filtered_rows"] >= 0

@@ -5,18 +5,19 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>全国47都道府県 郵便番号エリア地図（リリース確認）| jp-postal-polygons</title>
   <meta name="description" content="全国47都道府県・108,732エリアの推定7桁郵便番号ポリゴンと推計人口をブラウザで確認できるインタラクティブ全国地図ビューア（非公式・CC BY 4.0）。" />
-  <link rel="canonical" href="https://postal-data.kuretan-lab.com/release.html" />
+  <link rel="canonical" href="https://postal-data.kuretan-lab.com/release" />
   <meta property="og:site_name" content="jp-postal-polygons" />
   <meta property="og:title" content="全国47都道府県 郵便番号エリア地図 | jp-postal-polygons" />
   <meta property="og:description" content="47都道府県の推定7桁郵便番号エリア・推計人口・作成手法・信頼度・保留エリアを地図上で検索・確認できます。" />
   <meta property="og:type" content="website" />
-  <meta property="og:url" content="https://postal-data.kuretan-lab.com/release.html" />
+  <meta property="og:url" content="https://postal-data.kuretan-lab.com/release" />
   <meta property="og:locale" content="ja_JP" />
   <meta name="twitter:card" content="summary" />
   <link
     rel="stylesheet"
     href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
-    crossorigin=""
+    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+    crossorigin="anonymous"
   />
   <link rel="stylesheet" href="shared.css" />
   <style>
@@ -181,6 +182,7 @@
             <a href="https://github.com/Krekun/jp-postal-polygons" target="_blank" rel="noopener noreferrer">GitHub (MIT)</a>
             <a href="https://github.com/Krekun/jp-postal-polygons/releases/tag/v2026.12" target="_blank" rel="noopener noreferrer">Releases v2026.12</a>
             <a href="https://huggingface.co/datasets/Krekun/jp-postal-polygons" target="_blank" rel="noopener noreferrer">Hugging Face</a>
+            <a href="https://github.com/Krekun/jp-postal-polygons/blob/v2026.12/docs/SOURCES.md" target="_blank" rel="noopener noreferrer">出典・利用条件 (SOURCES.md)</a>
           </div>
           <div>Kuretan ｜ データ: CC BY 4.0 ｜ 非公式・推定データ（測量・配達可否等の公式用途、および国・府省等や日本郵便が作成したかのような態様での公表不可）</div>
         </footer>
@@ -245,7 +247,11 @@
   </div>
 </div>
 
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+<script
+  src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+  integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+  crossorigin="anonymous"
+></script>
 <script>
 (function () {
   "use strict";
@@ -439,13 +445,22 @@
     return tokens.map((t) => dict[t] || t).join(" ＋ ");
   }
 
+  function esc(v) {
+    return String(v ?? "").replace(/[&<>"']/g, (ch) => (
+      { "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[ch]
+    ));
+  }
+
   const distParam = new URLSearchParams(location.search).get("dist");
   const defaultDistRoot = isPublicSite ? "dist/v2026.12" : "../dist/v2026.12";
-  const DIST_ROOT = distParam && /^[a-zA-Z0-9._\/-]+$/.test(distParam) ? distParam : defaultDistRoot;
+  const safeLocalDist = !isPublicSite && distParam &&
+    /^(?!\/)(?!.*\.\.)[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+)*$/.test(distParam);
+  const DIST_ROOT = isPublicSite ? "dist/v2026.12" : (safeLocalDist ? distParam : defaultDistRoot);
   const map = L.map("map", { preferCanvas: true }).setView([35.68, 139.76], 11);
-  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
     maxZoom: 19,
-    attribution: "&copy; OpenStreetMap contributors"
+    attribution:
+      "&copy; OpenStreetMap contributors | 出典: 総務省統計局「令和2年国勢調査 小地域境界」・国土交通省「位置参照情報(20.0a/19.0b)」・日本郵便「郵便番号データ」を加工して作成"
   }).addTo(map);
 
   const areaGroup = L.featureGroup().addTo(map);
@@ -621,25 +636,25 @@
           const popConfInfo = CONF_POP_JA[popConf.level] || { label: popConf.level || "-", cls: "badge-neutral" };
           const matchJa = formatTokensJa(p.match_method, MATCH_TOKEN_JA);
           const geomJa = formatTokensJa(p.geometry_method, GEOM_METHOD_JA);
-          const srcPartsCode = p.source_area_count != null ? ` / <code>src_parts=${p.source_area_count}</code>` : "";
+          const srcPartsCode = p.source_area_count != null ? ` / <code>src_parts=${esc(p.source_area_count)}</code>` : "";
           layer.bindPopup(
             `<div class="pop">
-              <div class="pop-title">〒${p.postal_code} ${partialBadge}</div>
+              <div class="pop-title">〒${esc(p.postal_code)} ${partialBadge}</div>
               ${partialNote}
-              <div><b>${p.ward_name || p.municipality_code}</b> ${p.postal_town || ""}</div>
+              <div><b>${esc(p.ward_name || p.municipality_code)}</b> ${esc(p.postal_town || "")}</div>
               <div class="pop-box">
-                <div>推計人口: <b>${p.population_est != null ? fmtDec(p.population_est) + " 人" : "秘匿(非公表) / 0人"}</b> / 世帯: ${p.households_est != null ? fmtDec(p.households_est) + " 世帯" : "-"}</div>
-                <div>面積: ${fmtDec(Number(p.area_m2 || 0) / 1e6)} km² (${fmtInt(p.area_m2)} m²)</div>
+                <div>推計人口: <b>${p.population_est != null ? esc(fmtDec(p.population_est)) + " 人" : "秘匿(非公表) / 0人"}</b> / 世帯: ${p.households_est != null ? esc(fmtDec(p.households_est)) + " 世帯" : "-"}</div>
+                <div>面積: ${esc(fmtDec(Number(p.area_m2 || 0) / 1e6))} km² (${esc(fmtInt(p.area_m2))} m²)</div>
               </div>
               <div style="display:flex;flex-direction:column;gap:4px;margin:4px 0 6px;">
-                <div><span class="badge ${confInfo.cls}">場所・境界: ${confInfo.label}</span></div>
-                <div><span class="badge ${popConfInfo.cls}">人口推計: ${popConfInfo.label}</span><div class="pop-sub" style="margin-top:2px;">※ ${popConf.reason}</div></div>
+                <div><span class="badge ${esc(confInfo.cls)}">場所・境界: ${esc(confInfo.label)}</span></div>
+                <div><span class="badge ${esc(popConfInfo.cls)}">人口推計: ${esc(popConfInfo.label)}</span><div class="pop-sub" style="margin-top:2px;">※ ${esc(popConf.reason)}</div></div>
               </div>
-              <div class="pop-method"><b>作り方:</b> ${matchJa}</div>
-              <div class="pop-sub"><b>境界:</b> ${geomJa}</div>
+              <div class="pop-method"><b>作り方:</b> ${esc(matchJa)}</div>
+              <div class="pop-sub"><b>境界:</b> ${esc(geomJa)}</div>
               <details class="dev-details">
                 <summary>開発者向け詳細コード</summary>
-                <div><code>muni=${p.municipality_code}</code> / <code>match=${p.match_method}</code><br/><code>geom=${p.geometry_method}</code>${srcPartsCode}</div>
+                <div><code>muni=${esc(p.municipality_code)}</code> / <code>match=${esc(p.match_method)}</code><br/><code>geom=${esc(p.geometry_method)}</code>${srcPartsCode}</div>
               </details>
             </div>`
           );
@@ -667,14 +682,14 @@
           const info = DEFERRED_JA[p.match_tier] || { title: p.match_tier || "保留・隔離エリア", cls: "is-banchi", reason: p.match_rule || "" };
           layer.bindPopup(
             `<div class="pop">
-              <div class="pop-title ${info.cls}">${info.title}</div>
-              <div><b>${p.ward_name || p.municipality_code}</b> ${p.s_name || "(無名区域)"}</div>
-              <div class="pop-box is-deferred">${info.reason}</div>
-              <div>関連候補 / 仮郵便番号: <code>${p.conflict_postcodes || "-"}</code></div>
-              <div>面積: ${fmtInt(p.area_m2)} m²</div>
+              <div class="pop-title ${esc(info.cls)}">${esc(info.title)}</div>
+              <div><b>${esc(p.ward_name || p.municipality_code)}</b> ${esc(p.s_name || "(無名区域)")}</div>
+              <div class="pop-box is-deferred">${esc(info.reason)}</div>
+              <div>関連候補 / 仮郵便番号: <code>${esc(p.conflict_postcodes || "-")}</code></div>
+              <div>面積: ${esc(fmtInt(p.area_m2))} m²</div>
               <details class="dev-details">
                 <summary>開発者向け詳細コード</summary>
-                <div><code>tier=${p.match_tier}</code> / <code>key_code=${p.key_code}</code></div>
+                <div><code>tier=${esc(p.match_tier)}</code> / <code>key_code=${esc(p.key_code)}</code></div>
               </details>
             </div>`
           );
@@ -753,16 +768,16 @@
       });
 
       const muniSel = document.getElementById("muniFilter");
-      muniSel.innerHTML = `<option value="ALL">すべて (${munis.size}自治体)</option>` +
+      muniSel.innerHTML = `<option value="ALL">すべて (${esc(munis.size)}自治体)</option>` +
         Array.from(munis.entries()).sort((a, b) => a[0].localeCompare(b[0]))
-          .map(([c, n]) => `<option value="${c}">${c} ${n}</option>`).join("");
+          .map(([c, n]) => `<option value="${esc(c)}">${esc(c)} ${esc(n)}</option>`).join("");
 
       renderMapLayers(true);
     } catch (err) {
       const hint = isPublicSite
         ? "通信環境をご確認のうえ、ページを再読み込みしてください。"
         : "ローカルHTTPサーバー経由（<code>http://127.0.0.1:8765/viewer/release.html</code>）で開いてください。";
-      showError(`読み込み失敗 (${prefCode}): ${err.message}<br>${hint}`);
+      showError(`読み込み失敗 (${esc(prefCode)}): ${esc(err?.message || String(err))}<br>${hint}`);
     }
   }
 
@@ -799,10 +814,12 @@
         const cls = info.passed ? "ok" : "ng";
         const mark = info.passed ? "✓" : "✗";
         const [jaLabel, jaTip] = GATE_LABELS[k] || [k, ""];
-        const rawVal = typeof info.actual === "object" ? `${info.actual.features}件` : (k === "all_japan_resolvable_coverage" ? `${info.actual}%` : info.actual);
-        return `<span class="gate-chip ${cls}" title="${jaTip}（内部キー: ${k}, 基準: ${info.threshold}）">${mark} ${jaLabel}: ${rawVal}</span>`;
+        const rawVal = typeof info.actual === "object" && info.actual !== null
+          ? `${info.actual.features}件`
+          : (k === "all_japan_resolvable_coverage" ? `${info.actual}%` : info.actual);
+        return `<span class="gate-chip ${esc(cls)}" title="${esc(jaTip)}（内部キー: ${esc(k)}, 基準: ${esc(info.threshold)}）">${esc(mark)} ${esc(jaLabel)}: ${esc(rawVal)}</span>`;
       }).join("");
-      gateEl.innerHTML = `<summary>${gate.passed ? `✓ 品質チェック ${gateEntries.length}/${gateEntries.length} 合格` : `✗ 品質チェック ${gateFailN}項目 不合格（要修正）`} <span class="gate-hint">${gate.passed ? "（詳細を表示）" : ""}</span></summary><div class="gate-chips">${chips}</div>`;
+      gateEl.innerHTML = `<summary>${gate.passed ? `✓ 品質チェック ${esc(gateEntries.length)}/${esc(gateEntries.length)} 合格` : `✗ 品質チェック ${esc(gateFailN)}項目 不合格（要修正）`} <span class="gate-hint">${gate.passed ? "（詳細を表示）" : ""}</span></summary><div class="gate-chips">${chips}</div>`;
 
       const conservationOk = Number(pop.conservation_violations || 0) === 0;
       const kpis = [
@@ -813,22 +830,22 @@
         ["is-neutral", "まだエリアに割り当てていない人口（未配分）", fmtDec(pop.total_unallocated_population) + " 人", `無人ではありません。うち誤混入防止の隔離: ${fmtDec(pop.quarantined_remainder_population)} 人`]
       ];
       document.getElementById("kpiGrid").innerHTML = kpis.map(([cls, t, v, s]) =>
-        `<div class="kpi-card ${cls}"><div class="kpi-title">${t}</div><div class="kpi-value">${v}</div><div class="kpi-sub">${s}</div></div>`
+        `<div class="kpi-card ${esc(cls)}"><div class="kpi-title">${esc(t)}</div><div class="kpi-value">${esc(v)}</div><div class="kpi-sub">${esc(s)}</div></div>`
       ).join("");
 
       const prefSel = document.getElementById("prefSelect");
       prefSel.innerHTML = prefRows.map((p) =>
-        `<option value="${p.pref_code}">${p.pref_code} ${PREF_NAMES[p.pref_code] || ""} (${fmtInt(p.postal_area_count)}エリア / 地図化率 ${p.resolvable_coverage_pct}%)</option>`
+        `<option value="${esc(p.pref_code)}">${esc(p.pref_code)} ${esc(PREF_NAMES[p.pref_code] || "")} (${esc(fmtInt(p.postal_area_count))}エリア / 地図化率 ${esc(p.resolvable_coverage_pct)}%)</option>`
       ).join("");
 
       const tbody = document.getElementById("prefTableBody");
       tbody.innerHTML = prefRows.map((p) =>
-        `<tr class="clickable-row" data-pref="${p.pref_code}">
-          <td>${p.pref_code} ${PREF_NAMES[p.pref_code] || ""}</td>
-          <td class="num">${fmtInt(p.postal_area_count)}</td>
-          <td class="num">${p.resolvable_coverage_pct.toFixed(2)}%</td>
-          <td class="num">${fmtInt(Math.round(p.allocated_population || 0))}</td>
-          <td class="num">${fmtInt(Math.round(p.unallocated_population || 0))}</td>
+        `<tr class="clickable-row" data-pref="${esc(p.pref_code)}">
+          <td>${esc(p.pref_code)} ${esc(PREF_NAMES[p.pref_code] || "")}</td>
+          <td class="num">${esc(fmtInt(p.postal_area_count))}</td>
+          <td class="num">${esc(Number(p.resolvable_coverage_pct || 0).toFixed(2))}%</td>
+          <td class="num">${esc(fmtInt(Math.round(p.allocated_population || 0)))}</td>
+          <td class="num">${esc(fmtInt(Math.round(p.unallocated_population || 0)))}</td>
         </tr>`
       ).join("");
 
@@ -863,7 +880,7 @@
       const hint = isPublicSite
         ? "<br>一時的な通信エラーの可能性があります。しばらく待って再読み込みしてください。"
         : "<br>ローカルHTTPサーバー経由で開き、<code>dist/v2026.12/metadata.json</code> が存在するか確認してください。";
-      showError(`metadata.json の読み込みに失敗しました: ${err.message}${hint}`);
+      showError(`metadata.json の読み込みに失敗しました: ${esc(err?.message || String(err))}${hint}`);
     }
   }
 

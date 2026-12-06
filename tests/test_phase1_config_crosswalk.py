@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from jp_postal_polygons import ingest
 from jp_postal_polygons.config import (
     RAW_DIR,
     estat_url,
@@ -147,3 +148,16 @@ def test_overrides_primary_key_migration_and_collision_detection(tmp_path: Path)
     )
     with pytest.raises(ValueError, match="Conflicting"):
         load_overrides(bad_path)
+
+
+def test_verify_entry_rejects_path_traversal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ingest, "ROOT_DIR", tmp_path)
+    with pytest.raises(ValueError, match="escapes repository root"):
+        ingest._verify_entry({"relative_path": "../outside.zip", "sha256": "0" * 64}, "postal")
+    with pytest.raises(ValueError, match="escapes repository root"):
+        ingest._verify_entry(
+            {"relative_path": str((tmp_path.parent / "abs.zip").resolve()), "sha256": "0" * 64},
+            "postal",
+        )

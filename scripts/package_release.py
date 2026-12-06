@@ -18,10 +18,12 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import html as html_lib
 import json
 import re
 import shutil
 import sys
+import urllib.parse
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -53,6 +55,10 @@ PREF_CODES: tuple[str, ...] = tuple(f"{i:02d}" for i in range(1, 48))
 ZIP_FIXED_DATE_TIME: tuple[int, int, int, int, int, int] = (2026, 12, 1, 0, 0, 0)
 PUBLIC_SITE_META = '<meta name="jp-postal-site-mode" content="public">'
 
+VERSION_RE = re.compile(r"^v\d{4}\.\d{2}(?:[-.][A-Za-z0-9]+)?$")
+POSTAL_VERSION_RE = re.compile(r"^\d{4}\.\d{2}(?:[-.][A-Za-z0-9]+)?$")
+REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 FALLBACK_LICENSE_DATA = """# Data License (CC BY 4.0) / データライセンス（CC BY 4.0）
@@ -73,6 +79,39 @@ https://creativecommons.org/licenses/by/4.0/
 - 日本郵便・総務省・国土交通省の公式境界・公式統計ではありません。
 - 郵便配達判定、契約・登記・課税等の法的・公式用途、および公共測量等の測量用途には使用できません。
 """
+
+
+def validate_version(version: str) -> str:
+    """Validate release tag identifier format (e.g. ``v2026.12``)."""
+    if not VERSION_RE.fullmatch(version):
+        raise ValueError(f"Invalid version identifier {version!r}; expected format like 'v2026.12'")
+    return version
+
+
+def validate_postal_version(postal_ver: str) -> str:
+    """Validate Japan Post version identifier format (e.g. ``2026.12``)."""
+    if not POSTAL_VERSION_RE.fullmatch(postal_ver):
+        raise ValueError(
+            f"Invalid postal_version identifier {postal_ver!r}; expected format like '2026.12'"
+        )
+    return postal_ver
+
+
+def validate_repo_slug(repo: str, label: str = "repository") -> str:
+    """Validate ``owner/name`` repository slug."""
+    if not REPO_SLUG_RE.fullmatch(repo) or ".." in repo:
+        raise ValueError(f"Invalid {label} slug {repo!r}; expected 'owner/name'")
+    return repo
+
+
+def validate_site_url(site_url: str) -> str:
+    """Validate public HTTPS base URL without whitespace, quotes, or angle brackets."""
+    if any(ch in site_url for ch in ('"', "'", "<", ">")) or any(ch.isspace() for ch in site_url):
+        raise ValueError(f"Invalid site URL {site_url!r}: forbidden characters or whitespace")
+    parsed = urllib.parse.urlsplit(site_url)
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise ValueError(f"Invalid site URL {site_url!r}: must be an https:// URL")
+    return site_url.rstrip("/")
 
 
 def sha256_file(path: Path) -> str:
@@ -165,10 +204,21 @@ def write_release_checksums(github_dir: Path) -> Path:
 
 def build_views_hf_sql(views_sql_text: str, hf_repo: str, version: str) -> str:
     """Rewrite local Parquet references in ``views.sql`` to Hugging Face ``hf://`` URLs."""
+    validate_repo_slug(hf_repo, label="hf_repo")
+    validate_version(version)
+
+    normalized = views_sql_text.replace("\r\n", "\n")
+    lines = normalized.split("\n")
+    if lines and lines[0].strip() == (
+        "-- DuckDB analytical views for jp-postal-polygons distribution Parquet files"
+    ):
+        lines = lines[1:]
+    body = "\n".join(lines).lstrip("\n")
+
     pattern = re.compile(r"read_parquet\(\s*'([^']+\.parquet)'\s*\)")
     rewritten = pattern.sub(
-        rf"read_parquet('hf://datasets/{hf_repo}@{version}/\1')",
-        views_sql_text.replace("\r\n", "\n"),
+        lambda match: f"read_parquet('hf://datasets/{hf_repo}@{version}/{match.group(1)}')",
+        body,
     )
     header = (
         "-- DuckDB analytical views for Hugging Face Datasets (jp-postal-polygons)\n"
@@ -176,19 +226,19 @@ def build_views_hf_sql(views_sql_text: str, hf_repo: str, version: str) -> str:
         "-- Note: For heavy analytical queries, downloading the Parquet files locally\n"
         "-- is recommended to avoid anonymous Hugging Face HTTP 429 rate limits.\n\n"
     )
-    return header + rewritten.lstrip("\n")
+    return header + rewritten
 
 
 def _extract_postal_version(metadata: dict[str, Any]) -> str:
-    """Extract postal data version from top-level or nested ``sources`` metadata."""
+    """Extract and validate postal data version from top-level or nested ``sources``."""
     top_ver = metadata.get("postal_version")
     if isinstance(top_ver, str) and top_ver.strip():
-        return top_ver.strip()
+        return validate_postal_version(top_ver.strip())
     sources = metadata.get("sources")
     if isinstance(sources, dict):
         nested_ver = sources.get("postal_version")
         if isinstance(nested_ver, str) and nested_ver.strip():
-            return nested_ver.strip()
+            return validate_postal_version(nested_ver.strip())
     return "2026.12"
 
 
@@ -310,8 +360,11 @@ def build_hf_readme(
     site_url: str,
 ) -> str:
     """Build the Japanese-first Hugging Face Dataset Card ``README.md``."""
+    validate_version(version)
+    validate_repo_slug(hf_repo, label="hf_repo")
+    validate_repo_slug(github_repo, label="github_repo")
+    site_root = validate_site_url(site_url)
     m = _extract_metrics_summary(metadata, accuracy_report_text)
-    site_root = site_url.rstrip("/")
 
     configs_lines = [
         "configs:",
@@ -454,6 +507,7 @@ def inject_public_site_meta(html: str, *, canonical_url: str | None = None) -> s
                 updated = f"{PUBLIC_SITE_META}\n{updated}"
 
     if canonical_url is not None:
+        safe_canonical = html_lib.escape(canonical_url, quote=True)
         canonical_tag_pattern = re.compile(
             r'<link\s+([^>]*?)rel=["\']canonical["\']([^>]*?)>',
             re.IGNORECASE,
@@ -463,17 +517,34 @@ def inject_public_site_meta(html: str, *, canonical_url: str | None = None) -> s
             full = match.group(0)
             href_pattern = re.compile(r'href=["\'][^"\']*["\']', re.IGNORECASE)
             if href_pattern.search(full):
-                return href_pattern.sub(f'href="{canonical_url}"', full, count=1)
-            return f'<link rel="canonical" href="{canonical_url}">'
+                return href_pattern.sub(f'href="{safe_canonical}"', full, count=1)
+            return f'<link rel="canonical" href="{safe_canonical}">'
 
         updated = canonical_tag_pattern.sub(_replace_canonical, updated, count=1)
 
     return updated
 
 
+def prepare_public_site_html(raw_html: str, *, canonical_url: str | None = None) -> str:
+    """Prepare viewer HTML for public static hosting.
+
+    Injects ``jp-postal-site-mode=public``, strips ``data-local-only="true"``
+    anchor blocks at build time, rewrites ``href="guide.html"`` to ``href="/"``,
+    and optionally updates the canonical URL.
+    """
+    updated = inject_public_site_meta(raw_html, canonical_url=canonical_url)
+    local_anchor_pattern = re.compile(
+        r"""[ \t]*<a\b[^>]*\bdata-local-only=(["'])true\1[^>]*>.*?</a>[ \t]*\r?\n?""",
+        re.IGNORECASE | re.DOTALL,
+    )
+    updated = local_anchor_pattern.sub("", updated)
+    guide_href_pattern = re.compile(r"""href=(["'])guide\.html\1""", re.IGNORECASE)
+    return guide_href_pattern.sub(r"href=\1/\1", updated)
+
+
 def build_404_html(site_url: str) -> str:
     """Build a clean Japanese 404 page for Cloudflare Workers Static Assets."""
-    site_root = site_url.rstrip("/")
+    site_root = html_lib.escape(validate_site_url(site_url), quote=True)
     return f"""<!DOCTYPE html>
 <html lang="ja">
 <head>
@@ -548,8 +619,8 @@ def build_404_html(site_url: str) -> str:
     <p>URL が変更されたか、存在しないパスが指定されています。以下の主要ページから目的のコンテンツへお進みください。</p>
     <nav class="notfound-links" aria-label="主要ページ">
       <a class="primary" href="/">トップ・図解ガイド</a>
-      <a href="/release.html">全国47都道府県 地図</a>
-      <a href="/unmapped.html">未解決郵便番号一覧</a>
+      <a href="/release">全国47都道府県 地図</a>
+      <a href="/unmapped">未解決郵便番号一覧</a>
     </nav>
     <div class="notfound-footer">
       jp-postal-polygons by Kuretan（データ: CC BY 4.0 / {site_root}/）
@@ -560,15 +631,39 @@ def build_404_html(site_url: str) -> str:
 """
 
 
-def build_headers_file() -> str:
+def build_headers_file(version: str = DEFAULT_VERSION) -> str:
     """Build Cloudflare Workers Static Assets ``_headers`` configuration."""
+    validate_version(version)
+    csp = "; ".join(
+        [
+            "default-src 'self'",
+            "script-src 'self' 'unsafe-inline' https://unpkg.com",
+            "style-src 'self' 'unsafe-inline' https://unpkg.com",
+            "img-src 'self' data: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://unpkg.com",
+            "connect-src 'self'",
+            "font-src 'self'",
+            "object-src 'none'",
+            "base-uri 'self'",
+            "form-action 'none'",
+            "frame-ancestors 'none'",
+        ]
+    )
     return "\n".join(
         [
             "/*",
             "  X-Content-Type-Options: nosniff",
+            "  X-Frame-Options: DENY",
             "  Referrer-Policy: strict-origin-when-cross-origin",
+            "  Permissions-Policy: geolocation=(), camera=(), microphone=(), payment=(), usb=()",
+            f"  Content-Security-Policy: {csp}",
             "",
-            "/dist/*",
+            f"/dist/{version}/metadata.json",
+            "  Cache-Control: public, max-age=3600",
+            "",
+            f"/dist/{version}/geojson/*",
+            "  Cache-Control: public, max-age=31536000, immutable",
+            "",
+            f"/dist/{version}/deferred_geojson/*",
             "  Cache-Control: public, max-age=31536000, immutable",
             "",
             "/unmapped_data.js",
@@ -576,6 +671,11 @@ def build_headers_file() -> str:
             "",
         ]
     )
+
+
+def build_redirects_file() -> str:
+    """Build Cloudflare Workers Static Assets ``_redirects`` configuration."""
+    return "/guide.html / 301\n/guide / 301\n"
 
 
 def build_release_notes(
@@ -588,8 +688,12 @@ def build_release_notes(
     site_url: str,
 ) -> str:
     """Build Japanese-first ``RELEASE_NOTES_{version}.md`` from *metadata*."""
+    validate_version(version)
+    validate_postal_version(postal_ver)
+    validate_repo_slug(hf_repo, label="hf_repo")
+    validate_repo_slug(github_repo, label="github_repo")
+    site_root = validate_site_url(site_url)
     m = _extract_metrics_summary(metadata, accuracy_report_text)
-    site_root = site_url.rstrip("/")
 
     quality_gate = _as_dict(metadata.get("quality_gate"))
     checks = _as_dict(quality_gate.get("checks"))
@@ -608,8 +712,8 @@ def build_release_notes(
 日本全国 7 桁郵便番号推定ポリゴンおよび国勢調査小地域面積按分人口・世帯数データセット（`{version}`）の公開リリースです。
 
 - **解説＆全国地図 Web サイト**: {site_root}/
-  - 全国47都道府県 地図ビューア: {site_root}/release.html
-  - 未解決郵便番号一覧: {site_root}/unmapped.html
+  - 全国47都道府県 地図ビューア: {site_root}/release
+  - 未解決郵便番号一覧: {site_root}/unmapped
 - **GitHub Releases（正本）**: https://github.com/{github_repo}/releases/tag/{version}
 - **Hugging Face Datasets（ミラー）**: https://huggingface.co/datasets/{hf_repo}
 
@@ -688,7 +792,7 @@ LIMIT 20;
   3. 日本郵便株式会社「住所の郵便番号データ（`utf_ken_all.zip`）」
 - **一次アーカイブの同梱方針（`utf_ken_all.zip` のみ同梱）**:
   - 本リリースには日本郵便の公開郵便番号データ `utf_ken_all_{postal_ver}.zip` のみを同梱しています。e-Stat および国土交通省の一次アーカイブ本体は再配布せず、`manifest_{version}.json`（SHA-256・取得 URL 記録）と `jp-postal fetch` により再現可能です。
-  - 日本郵便の月次更新後も `{version}` を厳密再現する場合は、同梱の `utf_ken_all_{postal_ver}.zip` を `data/raw/utf_ken_all.zip` へ配置し（`manifest_{version}.json` の SHA-256 と一致確認後）、`--force` を付けずに `jp-postal fetch --region all_japan --include-oaza` を実行してください。
+  - 日本郵便の月次更新後も `{version}` を厳密再現する場合は、同梱の `utf_ken_all_{postal_ver}.zip` を `data/raw/utf_ken_all.zip` へ配置し（`manifest_{version}.json` の SHA-256 と一致確認後）、`--force` を付けずに `jp-postal fetch --region all_japan --include-oaza` を実行したうえで、`git diff --exit-code data/manifest.json` で他のソース定義が変更されていないことを確認してください。
 - **免責事項**:
   - 本データセットは公的機関の公表データをもとに独自アルゴリズムで加工・推計した**非公式データ**であり、日本郵便株式会社・総務省・国土交通省の公式境界・公式統計ではありません。
   - 郵便配達判定、契約・登記・課税等の法的・公式用途、および測量法に基づく公共測量等の測量用途には使用できません。
@@ -736,9 +840,13 @@ def package_release(
     license_data_path: Path | None = None,
 ) -> dict[str, Path]:
     """Stage GitHub, Hugging Face, Cloudflare site, and release notes outputs."""
+    validate_version(version)
+    validate_repo_slug(hf_repo, label="hf_repo")
+    validate_repo_slug(github_repo, label="github_repo")
+    site_root = validate_site_url(site_url)
+
     resolved_dist = dist_dir if dist_dir is not None else Path("dist") / version
     resolved_out = out_dir if out_dir is not None else Path("dist") / "release-staging" / version
-    site_root = site_url.rstrip("/")
 
     verify_postal_zip_sha256(postal_zip, manifest_path)
     dist_files = collect_whitelisted_dist_files(resolved_dist)
@@ -830,19 +938,14 @@ def package_release(
     # c) site/
     guide_html = (viewer_dir / "guide.html").read_text(encoding="utf-8")
     (site_dir / "index.html").write_text(
-        inject_public_site_meta(guide_html, canonical_url=f"{site_root}/"),
-        encoding="utf-8",
-        newline="\n",
-    )
-    (site_dir / "guide.html").write_text(
-        inject_public_site_meta(guide_html),
+        prepare_public_site_html(guide_html, canonical_url=f"{site_root}/"),
         encoding="utf-8",
         newline="\n",
     )
     for page_name in ("release.html", "unmapped.html"):
         page_html = (viewer_dir / page_name).read_text(encoding="utf-8")
         (site_dir / page_name).write_text(
-            inject_public_site_meta(page_html),
+            prepare_public_site_html(page_html),
             encoding="utf-8",
             newline="\n",
         )
@@ -865,7 +968,8 @@ def package_release(
         )
 
     (site_dir / "404.html").write_text(build_404_html(site_root), encoding="utf-8", newline="\n")
-    (site_dir / "_headers").write_text(build_headers_file(), encoding="utf-8", newline="\n")
+    (site_dir / "_headers").write_text(build_headers_file(version), encoding="utf-8", newline="\n")
+    (site_dir / "_redirects").write_text(build_redirects_file(), encoding="utf-8", newline="\n")
 
     # d) RELEASE_NOTES_{version}.md
     release_notes_path = resolved_out / f"RELEASE_NOTES_{version}.md"

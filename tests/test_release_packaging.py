@@ -155,7 +155,8 @@ def _create_release_fixture(
     (dist_dir / "views.sql").write_text(
         "\n".join(
             [
-                "-- local views",
+                "-- DuckDB analytical views for jp-postal-polygons distribution Parquet files",
+                "",
                 "CREATE OR REPLACE VIEW v_postal_areas AS",
                 "SELECT * FROM read_parquet('japan_postal_areas.parquet');",
                 "CREATE OR REPLACE VIEW v_tier_summary AS",
@@ -216,7 +217,12 @@ def _create_release_fixture(
                 "  <title>Guide</title>",
                 "</head>",
                 "<body>",
-                '  <a href="index.html" data-local-only="true">Local Debug</a>',
+                '  <a class="pill" href="guide.html">Guide</a>',
+                '  <a class="pill" href="index.html" data-local-only="true">Local Debug</a>',
+                '  <a class="screen-card" href="index.html" data-local-only="true">',
+                "    <h3>Detail</h3>",
+                "    <p>Local card</p>",
+                "  </a>",
                 '  <script>const p = !!document.querySelector(\'meta[name="jp-postal-site-mode"][content="public"]\');</script>',
                 "</body>",
                 "</html>",
@@ -237,6 +243,8 @@ def _create_release_fixture(
                     f"  <title>{page_name}</title>",
                     "</head>",
                     "<body>ok"
+                    '<a class="pill" href="guide.html">Guide</a>'
+                    '<a class="pill" href="index.html" data-local-only="true">Local Debug</a>'
                     '<script>const p = !!document.querySelector(\'meta[name="jp-postal-site-mode"][content="public"]\');</script>'
                     "</body>",
                     "</html>",
@@ -446,6 +454,10 @@ def test_huggingface_staging_and_fallback_license(tmp_path: Path) -> None:
         in views_hf
     )
     assert "read_parquet('japan_postal_areas.parquet')" not in views_hf
+    assert (
+        "-- DuckDB analytical views for jp-postal-polygons distribution Parquet files"
+        not in views_hf
+    )
 
     readme = (hf_dir / "README.md").read_text(encoding="utf-8")
     fm = publish_hf.parse_dataset_card_frontmatter(readme)
@@ -507,21 +519,23 @@ def test_site_staging_public_meta_canonical_and_exclusions(tmp_path: Path) -> No
 
     meta_tag = '<meta name="jp-postal-site-mode" content="public">'
     index_html = (site_dir / "index.html").read_text(encoding="utf-8")
-    guide_html = (site_dir / "guide.html").read_text(encoding="utf-8")
     release_html = (site_dir / "release.html").read_text(encoding="utf-8")
     unmapped_html = (site_dir / "unmapped.html").read_text(encoding="utf-8")
 
-    for content in (index_html, guide_html, release_html, unmapped_html):
+    assert not (site_dir / "guide.html").exists()
+
+    for content in (index_html, release_html, unmapped_html):
         assert content.count(meta_tag) == 1
+        assert "Local Debug" not in content
+        assert 'href="guide.html"' not in content
+        assert 'href="/"' in content
+
+    assert "Local card" not in index_html
 
     # Verify idempotency if inject_public_site_meta is called again
     assert package_release.inject_public_site_meta(index_html).count(meta_tag) == 1
 
     assert '<link rel="canonical" href="https://postal-data.kuretan-lab.com/" />' in index_html
-    assert (
-        '<link rel="canonical" href="https://postal-data.kuretan-lab.com/guide.html" />'
-        in guide_html
-    )
     assert "local only" not in index_html
     assert not (site_dir / "output").exists()
     assert not (site_dir / "dist" / "v2026.12" / "japan_postal_areas.parquet").exists()
@@ -536,15 +550,96 @@ def test_site_staging_public_meta_canonical_and_exclusions(tmp_path: Path) -> No
 
     not_found = (site_dir / "404.html").read_text(encoding="utf-8")
     assert 'href="/"' in not_found
-    assert 'href="/release.html"' in not_found
-    assert 'href="/unmapped.html"' in not_found
+    assert 'href="/release"' in not_found
+    assert 'href="/unmapped"' in not_found
+
+    redirects = (site_dir / "_redirects").read_text(encoding="utf-8")
+    assert redirects == "/guide.html / 301\n/guide / 301\n"
 
     headers = (site_dir / "_headers").read_text(encoding="utf-8")
-    assert "/dist/*" in headers
-    assert "Cache-Control: public, max-age=31536000, immutable" in headers
-    assert "/unmapped_data.js" in headers
     assert "X-Content-Type-Options: nosniff" in headers
+    assert "X-Frame-Options: DENY" in headers
     assert "Referrer-Policy: strict-origin-when-cross-origin" in headers
+    assert (
+        "Permissions-Policy: geolocation=(), camera=(), microphone=(), payment=(), usb=()"
+        in headers
+    )
+    assert "Content-Security-Policy: default-src 'self';" in headers
+    assert "frame-ancestors 'none'" in headers
+    assert "/dist/v2026.12/metadata.json\n  Cache-Control: public, max-age=3600" in headers
+    assert (
+        "/dist/v2026.12/geojson/*\n  Cache-Control: public, max-age=31536000, immutable" in headers
+    )
+    assert (
+        "/dist/v2026.12/deferred_geojson/*\n  Cache-Control: public, max-age=31536000, immutable"
+        in headers
+    )
+    assert "/unmapped_data.js\n  Cache-Control: public, max-age=86400" in headers
+
+
+def test_package_release_identifier_validation_rejections(tmp_path: Path) -> None:
+    fx = _create_release_fixture(tmp_path)
+
+    with pytest.raises(ValueError, match="Invalid version"):
+        package_release.package_release(
+            version="../evil",
+            dist_dir=fx["dist_dir"],
+            manifest_path=fx["manifest"],
+            postal_zip=fx["postal_zip"],
+            viewer_dir=fx["viewer_dir"],
+            out_dir=fx["out_dir"],
+            license_data_path=fx["license_data"],
+        )
+
+    with pytest.raises(ValueError, match="Invalid hf_repo"):
+        package_release.package_release(
+            version="v2026.12",
+            dist_dir=fx["dist_dir"],
+            manifest_path=fx["manifest"],
+            postal_zip=fx["postal_zip"],
+            viewer_dir=fx["viewer_dir"],
+            out_dir=fx["out_dir"],
+            hf_repo="owner/repo'inject",
+            license_data_path=fx["license_data"],
+        )
+
+    with pytest.raises(ValueError, match="Invalid site URL"):
+        package_release.package_release(
+            version="v2026.12",
+            dist_dir=fx["dist_dir"],
+            manifest_path=fx["manifest"],
+            postal_zip=fx["postal_zip"],
+            viewer_dir=fx["viewer_dir"],
+            out_dir=fx["out_dir"],
+            site_url='http://example.com/"bad',
+            license_data_path=fx["license_data"],
+        )
+
+    bad_meta = json.loads((fx["dist_dir"] / "metadata.json").read_text(encoding="utf-8"))
+    bad_meta["postal_version"] = "../../evil"
+    (fx["dist_dir"] / "metadata.json").write_text(json.dumps(bad_meta), encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid postal_version"):
+        package_release.package_release(
+            version="v2026.12",
+            dist_dir=fx["dist_dir"],
+            manifest_path=fx["manifest"],
+            postal_zip=fx["postal_zip"],
+            viewer_dir=fx["viewer_dir"],
+            out_dir=fx["out_dir"],
+            license_data_path=fx["license_data"],
+        )
+
+
+def test_wrangler_jsonc_is_valid() -> None:
+    wrangler_path = REPO_ROOT / "wrangler.jsonc"
+    assert wrangler_path.is_file()
+    data = json.loads(wrangler_path.read_text(encoding="utf-8"))
+    assert data["name"] == "jp-postal-polygons-site"
+    assert data["workers_dev"] is False
+    assert data["assets"]["directory"] == "dist/release-staging/v2026.12/site"
+    assert data["assets"]["not_found_handling"] == "404-page"
+    assert data["assets"]["html_handling"] == "auto-trailing-slash"
+    assert data["routes"] == [{"pattern": "postal-data.kuretan-lab.com", "custom_domain": True}]
 
 
 def test_release_notes_contains_metrics_and_policies(tmp_path: Path) -> None:
@@ -574,6 +669,9 @@ def test_release_notes_contains_metrics_and_policies(tmp_path: Path) -> None:
     assert "utf_ken_all_2026.12.zip" in notes
     assert "data/raw/utf_ken_all.zip" in notes
     assert "jp-postal fetch --region all_japan --include-oaza" in notes
+    assert "git diff --exit-code data/manifest.json" in notes
+    assert "https://postal-data.kuretan-lab.com/release" in notes
+    assert "https://postal-data.kuretan-lab.com/unmapped" in notes
     assert "日本郵便株式会社が作成したかのような態様で公表" in notes
 
 
@@ -614,6 +712,55 @@ def test_publish_hf_dry_run_pass_and_failures(
 
     # Explicit --dry-run also passes
     assert publish_hf.main(["--staging-dir", str(hf_dir), "--tag", "v2026.12", "--dry-run"]) == 0
+
+    # Unexpected extra file in staging_dir is rejected
+    extra_file = hf_dir / "stray_secret.txt"
+    extra_file.write_text("oops", encoding="utf-8")
+    with pytest.raises(ValueError, match="Unexpected extra files"):
+        publish_hf.validate_staging_dir(hf_dir)
+    assert publish_hf.main(["--staging-dir", str(hf_dir)]) == 1
+    extra_file.unlink()
+
+    # --execute calls create_repo(..., exist_ok=True) before upload_folder & create_tag
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    class _MockHfApi:
+        def create_repo(self, **kwargs: Any) -> None:
+            calls.append(("create_repo", kwargs))
+
+        def upload_folder(self, **kwargs: Any) -> None:
+            calls.append(("upload_folder", kwargs))
+
+        def create_tag(self, **kwargs: Any) -> None:
+            calls.append(("create_tag", kwargs))
+
+    class _MockHub(ModuleType):
+        HfApi = _MockHfApi
+
+    monkeypatch.setitem(sys.modules, "huggingface_hub", _MockHub("huggingface_hub"))
+    assert (
+        publish_hf.main(
+            [
+                "--staging-dir",
+                str(hf_dir),
+                "--repo",
+                "Krekun/jp-postal-polygons",
+                "--tag",
+                "v2026.12",
+                "--execute",
+            ]
+        )
+        == 0
+    )
+    assert [name for name, _ in calls] == ["create_repo", "upload_folder", "create_tag"]
+    assert calls[0][1] == {
+        "repo_id": "Krekun/jp-postal-polygons",
+        "repo_type": "dataset",
+        "exist_ok": True,
+    }
+    assert calls[1][1]["repo_id"] == "Krekun/jp-postal-polygons"
+    assert calls[1][1]["repo_type"] == "dataset"
+    assert calls[2][1]["tag"] == "v2026.12"
 
     # Missing required Parquet file fails
     (hf_dir / "crosswalk.parquet").unlink()

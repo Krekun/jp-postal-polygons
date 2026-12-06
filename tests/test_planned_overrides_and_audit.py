@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import importlib.util
 import urllib.parse
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -290,3 +291,60 @@ def test_audit_script_deterministic_guards() -> None:
         catchall_siblings_by_base={"勝間": {"7871224"}},
     )
     assert (cat, reason) == ("planned", "paren_candidate") and cand == ["勝間川"]
+
+
+def test_archive_override_sources_security_guards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archiver_path = ROOT_DIR / "scripts" / "archive_override_sources.py"
+    if not archiver_path.is_file():
+        pytest.skip("scripts/archive_override_sources.py is not present")
+    spec = importlib.util.spec_from_file_location("archive_override_sources", archiver_path)
+    assert spec is not None and spec.loader is not None
+    archiver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(archiver)
+
+    # 1. Invalid prefecture filename stem or municipality code rejected
+    bad_stem_dir = tmp_path / "bad_stem"
+    bad_stem_dir.mkdir()
+    (bad_stem_dir / "xx.csv").write_text(
+        "municipality,source_url,reason\n01101,https://example.jp/page.html,test\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="invalid prefecture CSV stem"):
+        archiver.collect_override_urls(bad_stem_dir)
+
+    bad_muni_dir = tmp_path / "bad_muni"
+    bad_muni_dir.mkdir()
+    (bad_muni_dir / "01.csv").write_text(
+        "municipality,source_url,reason\n01101/../../etc,https://example.jp/page.html,test\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="invalid municipality code"):
+        archiver.collect_override_urls(bad_muni_dir)
+
+    # 2. Private/loopback IPs blocked in download_and_archive and stale cleanup preserves unrelated files
+    ov_dir = tmp_path / "ov"
+    ov_dir.mkdir()
+    (ov_dir / "01.csv").write_text(
+        "municipality,source_url,reason\n01101,https://127.0.0.1/secret.html,test\n",
+        encoding="utf-8",
+    )
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    unrelated_file = out_dir / "README.txt"
+    unrelated_file.write_text("keep me", encoding="utf-8")
+    stale_archive = out_dir / "01_01101_00000000.html"
+    stale_archive.write_text("stale", encoding="utf-8")
+
+    monkeypatch.setattr(
+        archiver.socket,
+        "getaddrinfo",
+        lambda host, port, *_a, **_kw: [(2, 1, 6, "", ("127.0.0.1", port))],
+    )
+    archived, failures = archiver.download_and_archive(out_dir=out_dir, overrides_dir=ov_dir)
+    assert archived == []
+    assert len(failures) == 1
+    assert "Blocked non-public IP" in failures[0]["error"]
+    assert unrelated_file.is_file()
+    assert not stale_archive.exists()

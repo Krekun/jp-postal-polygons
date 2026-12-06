@@ -13,15 +13,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
         with:
           enable-cache: true
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
 
@@ -29,13 +31,13 @@ jobs:
         run: uv sync --frozen
 
       - name: Ruff lint
-        run: uvx ruff check .
+        run: uvx ruff==0.17.6 check .
 
       - name: Ruff format check
-        run: uvx ruff format --check .
+        run: uvx ruff==0.17.6 format --check .
 
       - name: Type check (ty)
-        run: uvx ty check
+        run: uvx ty==1.2.0 check
 
       - name: Run pytest
         run: uv run pytest -v

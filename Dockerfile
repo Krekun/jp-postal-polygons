@@ -25,6 +25,7 @@ COPY config ./config
 
 FROM base AS test
 RUN uv sync --frozen --no-install-project && uv sync --frozen
+COPY wrangler.jsonc ./
 COPY scripts ./scripts
 COPY tests ./tests
 CMD ["pytest", "-v"]
