@@ -565,6 +565,8 @@ def test_site_staging_public_meta_canonical_and_exclusions(tmp_path: Path) -> No
         in headers
     )
     assert "Content-Security-Policy: default-src 'self';" in headers
+    assert "https://static.cloudflareinsights.com" in headers
+    assert "connect-src 'self' https://cloudflareinsights.com" in headers
     assert "frame-ancestors 'none'" in headers
     assert "/dist/v2026.12/metadata.json\n  Cache-Control: public, max-age=3600" in headers
     assert (
