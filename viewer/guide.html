@@ -356,13 +356,92 @@
               <text x="204" y="67" text-anchor="middle" font-size="9.5" fill="#334155">茶: 通り名 / 灰: 点不足</text>
             </svg>
           </div>
-          <p class="method-desc"><strong>紫の点線</strong>は、同じ市区町村にまだ特定できていない町が残っている状態です。残った区域を一律に「その他」にすると、その町の住民まで別の番号に数えてしまうため、割り当てを保留しました。<br/><strong>茶の点線</strong>は京都市中心部などの通り名住所、<strong>灰の点線</strong>は番地分割に必要な位置ポイントが見つからなかった場所です。</p>
+          <p class="method-desc"><strong>紫の点線</strong>は、同じ市区町村にまだ特定できていない町が残っている状態です。残った区域を一律に「その他」にすると、その町の住民まで別の番号に数えてしまうため、割り当てを保留しました。<br/><strong>茶の点線</strong>は京都市中心部などの通り名住所のうち、デジタル庁 アドレス・ベース・レジストリ（ABR）等を導入しても単一の郵便番号へ分割できないごく一部（254件→5件へ削減）の保留エリア、<strong>灰の点線</strong>は番地分割に必要な位置ポイントが見つからなかった場所です。</p>
         </article>
       </div>
 
       <div class="callout callout-info" style="margin-top:16px;margin-bottom:0;">
         <strong>全国地図の見方のコツ：</strong> ① 全国地図では<strong>「場所・境界の信頼度」と「人口推計の信頼度」</strong>を別々に切り替えられます（境界が正確でも、面積で人口を分けた場所や一部範囲のみ対応の場所は人口の確かさが下がるため）。<br/>
         ② <strong>地図上の空白＝人口ゼロではありません。</strong> 海・川のほか、2020年より後にできた町や点線エリアが含まれるため、市区町村全体の総人口と比べるときは画面上の「未配分人口」も足してください。
+      </div>
+    </section>
+
+    <!-- 特別コラム（特殊事例コーナー） -->
+    <section class="section-card is-column" id="kyoto-column">
+      <span class="section-num is-column-tag">特別コラム（特殊事例コーナー）</span>
+      <h2>京都市の「通り名・元学区」問題とデジタル庁 ABR による解決</h2>
+      <p class="lead">
+        全国47都道府県の中で最も難しかったのが<strong>京都市中心部の「通り名」と「元学区」</strong>です。公開版 <code>v2026.12</code> では誤割り当てを防ぐため 254件 を茶点線（保留）としていましたが、次期改善では<strong>デジタル庁 アドレス・ベース・レジストリ（ABR）</strong>の導入により <strong>99.32%</strong> まで解決しました。
+      </p>
+
+      <div class="column-kpi-row">
+        <div class="column-kpi">
+          <div class="column-kpi-label">京都市 地図化ポリゴン数</div>
+          <div class="column-kpi-val">4,382 → 4,640 / 4,672</div>
+          <div class="column-kpi-sub">93.79% → 99.32%（解決可能ベース 99.53%）</div>
+        </div>
+        <div class="column-kpi">
+          <div class="column-kpi-label">茶点線（通り名型の保留）</div>
+          <div class="column-kpi-val">254件 → 5件</div>
+          <div class="column-kpi-sub"><code>homonym_touri_deferred</code> を約98%削減</div>
+        </div>
+        <div class="column-kpi">
+          <div class="column-kpi-label">京都市の未配分人口</div>
+          <div class="column-kpi-val">33,282人 → 1,527人</div>
+          <div class="column-kpi-sub">未配分人口を -95.4% 削減</div>
+        </div>
+      </div>
+
+      <div class="column-grid">
+        <div class="column-box">
+          <h3>① なぜ京都市は難しかったのか</h3>
+          <p>
+            京都市中心部では「〇〇通△△上る」といった<strong>通り名</strong>や、歴史的な<strong>元学区名の接頭辞</strong>と町名を組み合わせて郵便番号が決まります。同じ区内に<strong>同名の町名</strong>が複数ある場合、国勢調査の町地図だけではどの通り・どの元学区に属するか区別できませんでした。
+          </p>
+        </div>
+        <div class="column-box">
+          <h3>② なぜ OSM や商用 API を使わなかったのか</h3>
+          <p>
+            本プロジェクトは地図データを <strong>CC BY 4.0</strong>、コードを <strong>MIT License</strong> で公開しています。<strong>OpenStreetMap（ODbL）</strong>は継承（シェアアライク）条項があり CC BY 4.0 での配布と両立せず、利用規約で再配布を禁じる商用／制限付き API もオープンデータ化の原則に反するため採用しませんでした。
+          </p>
+        </div>
+        <div class="column-box">
+          <h3>③ デジタル庁 ABR（PDL 1.0）による突破</h3>
+          <p>
+            CC BY 4.0 互換の<strong>公共データ利用規約（PDL 1.0）</strong>で公開されている<strong>デジタル庁 ABR</strong>（京都府町字データ <code>mt_town_pref26</code> と位置参照情報 <code>mt_town_pos_pref26</code>）を採用。京都特有の照合ルール（<code>M-13</code> / <code>M-14</code>）と京都市教育委員会の公式資料に基づく4件の個別対応表を組み合わせ、通り名・元学区を厳密に特定しました。
+          </p>
+        </div>
+        <div class="column-box is-deferred-note">
+          <h3>④ 残る「5件」をあえて塗らない理由</h3>
+          <p>
+            改善後も残る<strong>5件の茶点線</strong>は、公的台帳（ABR）にも未収載である、または1つの小地域内に複数の郵便番号（<code>;</code> 区切りで混在）が重なり単一の番号へ切り分けられない区域です。推測で塗ると誤った番号や別町の人口が混ざるため、<strong>意図的に保留</strong>しています。
+          </p>
+        </div>
+      </div>
+
+      <h3 class="sub-title" style="margin-top:4px;">あわせて改善した全国の主な特殊自治体</h3>
+      <div class="table-wrap column-special-table">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>自治体</th>
+              <th>背景となる地名・区域の特徴</th>
+              <th>対応内容</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>京都市</strong>（京都府）</td>
+              <td>通り名住所・元学区接頭辞による同名町名</td>
+              <td>デジタル庁 ABR（<code>mt_town_pref26</code> / <code>mt_town_pos_pref26</code>）、ルール <code>M-13</code>/<code>M-14</code>、市教委公式資料の4件個別対応表で 254件 → 5件 へ削減</td>
+            </tr>
+            <tr>
+              <td><strong>仙台市・向日市・富士市</strong> ほか</td>
+              <td>区画整理や旧町名・小字表記の揺れ（佐賀市・武雄市・名古屋市緑区含む）</td>
+              <td>表記正規化と個別確認ルールの拡充（名取市 <code>04207</code>・栗原市 <code>04213</code> や飛び地記号 <code>KIGO_E</code> の複数パート分割保護は厳格維持）</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
     </section>
 
@@ -458,7 +537,7 @@
         <div class="formula-card">
           <strong>③ 平面で分けられる分に対する地図化率</strong>
           <div class="big" data-metric="resolvable_coverage_pct">92.79%</div>
-          <p>さらに面で分けられない京都の通り名型なども分母から除いた指標（保留中の0000番等は分子に含めず分離済み）。</p>
+          <p>さらに面で分けられない通り名型（<code>v2026.12</code> 時点 254件 → 次期京都 ABR 対応で 5件 へ大幅解消）なども分母から除いた指標（保留中の0000番等は分子に含めず分離済み）。</p>
         </div>
       </div>
 
@@ -466,7 +545,7 @@
       <div class="callout callout-info" style="margin-bottom:0;font-size:13px;">
         • <strong>地図の塗りつぶしエリア合計（割当済人口）：</strong> <span data-metric="alloc_pop_detail">約1億2,504万人（99.13%）</span><br/>
         • <strong>うち灰色の安全な「その他」（計408エリア）：</strong> 約67.0万人（<code>0.53%</code>）— 内訳：末尾<code>0000</code>（157件）= 約26.8万人（<code>0.21%</code>、うち約1/3の50件が人口0人・中央値145人）／〇〇村一円（22町村）= 約6.2万人（<code>0.05%</code>）／その他枝番（229件）= 約34.0万人（<code>0.27%</code>）<br/>
-        • <strong>未配分人口（どの郵便番号にも割り当てていない人口）：</strong> <span data-metric="unalloc_pop_detail">約110.1万人（0.87%）</span> — うち紫点線（<span data-metric="quarantined_cnt">5,265</span>件）= 約103.0万人（<code>0.82%</code>）、茶点線（254件）・灰点線（261件）・2020年以降の新設町等 = 約7.1万人
+        • <strong>未配分人口（どの郵便番号にも割り当てていない人口）：</strong> <span data-metric="unalloc_pop_detail">約110.1万人（0.87%）</span> — うち紫点線（<span data-metric="quarantined_cnt">5,265</span>件）= 約103.0万人（<code>0.82%</code>）、<code>v2026.12</code> 時点の茶点線（254件）・灰点線（261件）・2020年以降の新設町等 = 約7.1万人（次期京都 ABR 対応で茶点線は 5件 へ削減）
       </div>
 
       <h3 class="sub-title">自動品質チェック（公開前に7項目すべて合格）</h3>
