@@ -3,7 +3,8 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 data/raw/
-data/override_sources/
+data/override_sources/*
+!data/override_sources/manifest.json
 output/
 dist/
 documents/
