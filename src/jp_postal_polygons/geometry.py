@@ -733,3 +733,31 @@ def build_deferred_geojson(
         encoding="utf-8",
     )
     return len(features)
+
+
+_UTM_TRANSFORMERS: dict[int, Transformer] = {}
+
+
+def get_utm_transformer(lon: float) -> Transformer:
+    """Return cached WGS84 -> local WGS84/UTM zone Transformer for meter-scale checks."""
+    zone = int((lon + 180.0) // 6.0) + 1
+    if zone not in _UTM_TRANSFORMERS:
+        _UTM_TRANSFORMERS[zone] = Transformer.from_crs(
+            "EPSG:4326", f"EPSG:326{zone:02d}", always_xy=True
+        )
+    return _UTM_TRANSFORMERS[zone]
+
+
+def _transform_coords_array(coords: Any, transformer: Transformer) -> Any:
+    """Vectorized coordinate transform compatible with shapely.transform."""
+    xs, ys = transformer.transform(coords[:, 0], coords[:, 1])
+    return np.column_stack((xs, ys))
+
+
+def project_to_utm(geom: BaseGeometry, transformer: Transformer) -> BaseGeometry:
+    """Transform a Shapely geometry using a cached pyproj Transformer."""
+    return shapely.transform(
+        geom,
+        lambda coords: _transform_coords_array(coords, transformer),
+        interleaved=True,
+    )

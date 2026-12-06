@@ -930,15 +930,24 @@ def _write_merged_areas_geojson(
             or ward_names.get(municipality, "")
         )
         tiers = {r.match_tier for r in recs if r.match_tier}
-        banchi_pieces = [p for p in pieces if p.split_method != "mlit_oaza_spatial_voronoi"]
-        spatial_pieces = [p for p in pieces if p.split_method == "mlit_oaza_spatial_voronoi"]
+        spatial_methods = ("mlit_oaza_spatial_voronoi", "abr_mlit_absorbed_town_voronoi")
+        banchi_pieces = [p for p in pieces if p.split_method not in spatial_methods]
+        oaza_spatial_pieces = [p for p in pieces if p.split_method == "mlit_oaza_spatial_voronoi"]
+        abr_spatial_pieces = [
+            p for p in pieces if p.split_method == "abr_mlit_absorbed_town_voronoi"
+        ]
         if banchi_pieces:
             tiers.add("split_voronoi")
-            if spatial_pieces:
+            if oaza_spatial_pieces:
                 tiers.add("split_oaza_spatial")
+            if abr_spatial_pieces:
+                tiers.add("abr_mlit_absorbed_town_voronoi")
             status = "estimated_split_merged"
-        elif spatial_pieces:
-            tiers.add("split_oaza_spatial")
+        elif oaza_spatial_pieces or abr_spatial_pieces:
+            if oaza_spatial_pieces:
+                tiers.add("split_oaza_spatial")
+            if abr_spatial_pieces:
+                tiers.add("abr_mlit_absorbed_town_voronoi")
             status = "estimated"
         else:
             status = "estimated"

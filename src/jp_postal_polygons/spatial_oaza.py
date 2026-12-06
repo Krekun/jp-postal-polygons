@@ -6,7 +6,7 @@ import csv
 import io
 import re
 import zipfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -22,11 +22,18 @@ from jp_postal_polygons.crosswalk import (
     load_municipality_crosswalk,
     resolve_mlit_ward_municipality,
 )
-from jp_postal_polygons.geometry import COORD_DECIMALS, _to_rounded_geojson_and_geom
+from jp_postal_polygons.geometry import (
+    COORD_DECIMALS,
+    _to_rounded_geojson_and_geom,
+    get_utm_transformer,
+    project_to_utm,
+)
 from jp_postal_polygons.match import (
     CrosswalkRecord,
     PostalStatusRecord,
     build_postal_status_records,
+    build_pure_koaza_catchall_by_base,
+    koaza_overlaps_explicit_tokens,
 )
 from jp_postal_polygons.normalize import (
     ParsedPostalRow,
@@ -39,11 +46,14 @@ from jp_postal_polygons.normalize import (
 from jp_postal_polygons.split_banchi import (
     MlitBlockPoint,
     SplitPiece,
+    SplitRuleSpec,
     _build_towns_by_code,
+    _candidate_town_keys,
     _coerce_crosswalk,
     _load_mlit_oaza_points,
     _OazaPoint,
     _voronoi_split_single_feature,
+    load_mlit_block_points,
 )
 
 _LEADING_OAZA_RE = re.compile(r"^(?:大字|字)")
@@ -51,6 +61,21 @@ _PAREN_ANY_RE = re.compile(r"[（(][^）)]*[）)]")
 _SUFFIX_MUNI_TOWN_RE = re.compile(r"(?:町|村)$")
 _NUMERIC_PAREN_TOK_RE = re.compile(
     r"^[0-9０-９一二三四五六七八九十百〇~〜～\-−‐・,番地号のみ以上以下以降以外その他\s]+$"
+)
+_SB2_MIN_INTERIOR_DIST_M = 15.0
+_SB2_MIN_20A_POINTS = 5
+_EXCLUDED_SB2_HOST_TIERS = frozenset(
+    {
+        "tier0_override",
+        "tier3_remainder",
+        "oaza_spatial_split",
+        "tier2_oaza_spatial",
+        "banchi_split_deferred",
+        "unresolved_remainder",
+        "excluded_no_name",
+        "excluded_water_or_empty",
+        "water_or_empty",
+    }
 )
 
 
@@ -157,21 +182,29 @@ def _resolve_muni_oaza_points(
     koaza_paren_strict: dict[str, set[str]] = defaultdict(set)
     koaza_paren_rel: dict[str, set[str]] = defaultdict(set)
     normal_only_map: dict[str, set[str]] = defaultdict(set)
-    koaza_paren_bases: set[str] = set()
     numeric_banchi_bases: set[str] = set()
+    chome_only_bases: set[str] = set()
+    all_town_bases: set[str] = set()
 
     for prow in muni_postal_rows:
         if prow.category in ("building_floor", "remainder", "homonym_touri"):
             continue
         if is_whole_municipality_ichien(prow.town_raw, muni_row_count):
             continue
+        b_str = _LEADING_OAZA_RE.sub("", prow.base_town_norm)
+        for b_key in dict.fromkeys(b for b in (prow.base_town_norm, b_str) if b):
+            all_town_bases.add(b_key)
+        if prow.category == "chome_only":
+            if prow.base_town_norm:
+                chome_only_bases.add(prow.base_town_norm)
+            if b_str:
+                chome_only_bases.add(b_str)
         if prow.category == "normal":
             normal_only_map[prow.base_town_norm].add(prow.postcode)
-            b_str = _LEADING_OAZA_RE.sub("", prow.base_town_norm)
             if b_str:
                 normal_only_map[b_str].add(prow.postcode)
         if prow.category == "banchi_split" and prow.paren_detail and not prow.is_other_catchall:
-            base_str = _LEADING_OAZA_RE.sub("", prow.base_town_norm)
+            base_str = b_str
             detail_norm = normalize_text(prow.paren_detail)
             has_koaza_tok = False
             for part in re.split(r"[、・,]", detail_norm):
@@ -182,7 +215,6 @@ def _resolve_muni_oaza_points(
                     continue
                 has_koaza_tok = True
                 for b_name in dict.fromkeys(b for b in (prow.base_town_norm, base_str) if b):
-                    koaza_paren_bases.add(b_name)
                     for key_str in (f"{b_name}字{tok}", f"{b_name}{tok}"):
                         koaza_paren_strict[key_str].add(prow.postcode)
                         koaza_paren_rel[normalize_relaxed(key_str)].add(prow.postcode)
@@ -207,6 +239,10 @@ def _resolve_muni_oaza_points(
             for rel_var in normalize_relaxed_variants(cand):
                 if rel_var:
                     relaxed_map[rel_var].add(prow.postcode)
+
+    pure_other_catchall_map = build_pure_koaza_catchall_by_base(
+        muni_postal_rows, muni_row_count=muni_row_count
+    )
 
     def _lookup_postcode(pt: _OazaPoint, oaza_hint: str = "") -> str:
         pt_stripped = _LEADING_OAZA_RE.sub("", pt.town_norm) or pt.town_norm
@@ -234,18 +270,39 @@ def _resolve_muni_oaza_points(
             if pcs and len(pcs) == 1:
                 return next(iter(pcs))
 
-        # 23229 豊明市「沓掛町」(normal)＋「沓掛町（勅使）」等のように小字が切り出された残余小字を親 normal へ寄せる
+        # 23229 豊明市「沓掛町」(normal)＋「沓掛町（勅使）」および 04102 仙台市宮城野区「岩切」(normal)
+        # のように親大字が一意の normal 郵便番号（かつ競合する別子町名に一致しない）または純粋小字の
+        # （その他）キャッチオールである残余 20.0a 小字点を親郵便番号へ解決する。
         if oaza_hint:
             oaza_stripped = _LEADING_OAZA_RE.sub("", oaza_hint) or oaza_hint
             if (
-                (oaza_hint in koaza_paren_bases or oaza_stripped in koaza_paren_bases)
-                and oaza_hint not in numeric_banchi_bases
+                oaza_hint not in numeric_banchi_bases
                 and oaza_stripped not in numeric_banchi_bases
+                and oaza_hint not in chome_only_bases
+                and oaza_stripped not in chome_only_bases
             ):
-                for key in (oaza_hint, oaza_stripped):
+                for key in dict.fromkeys((oaza_hint, oaza_stripped)):
+                    has_competing_prefix = any(
+                        len(b) > len(key)
+                        and b.startswith(key)
+                        and (pt.town_norm.startswith(b) or pt_stripped.startswith(b))
+                        for b in all_town_bases
+                    )
+                    if has_competing_prefix:
+                        continue
                     pcs = normal_only_map.get(key)
                     if pcs and len(pcs) == 1:
                         return next(iter(pcs))
+                    catchall_info = pure_other_catchall_map.get(key)
+                    if catchall_info is not None:
+                        catchall_pc, toks = catchall_info
+                        koaza_tail = (
+                            pt.town_norm[len(oaza_hint) :]
+                            if pt.town_norm.startswith(oaza_hint)
+                            else (pt_stripped[len(key) :] if pt_stripped.startswith(key) else "")
+                        )
+                        if koaza_tail and not koaza_overlaps_explicit_tokens(koaza_tail, toks):
+                            return catchall_pc
         return ""
 
     resolved: list[tuple[_OazaPoint, str]] = []
@@ -292,6 +349,7 @@ def resolve_oaza_koaza_spatial(
       （「長束町」vs「奥田井之下町」等の隣接誤取り込み防止）付きで親シード＋子小字 Voronoi 分割する。
     """
     unmatched_pcs_by_muni: dict[str, set[str]] = defaultdict(set)
+    unmatched_normal_pcs_by_muni: dict[str, set[str]] = defaultdict(set)
     for st in postal_status:
         is_koaza_deferred = (
             st.status == "banchi_split_deferred"
@@ -304,6 +362,8 @@ def resolve_oaza_koaza_spatial(
             "homonym_touri",
         ):
             unmatched_pcs_by_muni[st.municipality].add(st.postcode)
+            if st.status == "unmatched" and st.category == "normal":
+                unmatched_normal_pcs_by_muni[st.municipality].add(st.postcode)
 
     if not unmatched_pcs_by_muni:
         return (
@@ -315,6 +375,7 @@ def resolve_oaza_koaza_spatial(
                 "remainder_rescued_1to1": 0,
                 "remainder_split_features": 0,
                 "parent_koaza_split_features": 0,
+                "parent_cluster_split_features": 0,
                 "spatial_split_pieces": 0,
             },
         )
@@ -376,11 +437,27 @@ def resolve_oaza_koaza_spatial(
     cw_indices_by_muni: dict[str, list[int]] = defaultdict(list)
     for idx, rec in enumerate(updated_crosswalk):
         cw_indices_by_muni[rec.municipality].append(idx)
+    key_code_counts: Counter[tuple[str, str]] = Counter(
+        (rec.municipality, rec.key_code) for rec in updated_crosswalk if rec.key_code
+    )
 
     spatial_pieces: list[SplitPiece] = []
     remainder_rescued_1to1 = 0
     remainder_split_features = 0
     parent_koaza_split_features = 0
+    parent_cluster_split_features = 0
+    sb2_candidates_by_pref: dict[
+        str,
+        list[
+            tuple[
+                str,
+                int,
+                BaseGeometry,
+                list[tuple[_OazaPoint, str]],
+                list[tuple[_OazaPoint, str]],
+            ]
+        ],
+    ] = defaultdict(list)
 
     for muni in sorted(unmatched_pcs_by_muni.keys()):
         oaza_pts = oaza_by_pref.get(muni[:2], {}).get(muni, [])
@@ -628,6 +705,255 @@ def resolve_oaza_koaza_spatial(
                 )
                 parent_koaza_split_features += 1
 
+        # Collect Pass S-B2 candidates (non-prefix interior 19.0b points >= 15m from boundary)
+        covered_after_sb1 = {
+            updated_crosswalk[idx].postcode
+            for idx in cw_indices_by_muni.get(muni, ())
+            if updated_crosswalk[idx].postcode
+        } | {p.postcode for p in spatial_pieces if p.municipality == muni}
+        still_unmatched_normal = unmatched_normal_pcs_by_muni.get(muni, set()) - covered_after_sb1
+        if still_unmatched_normal and oaza_pts:
+            oaza_sigs = {(pt.town_norm, pt.lon, pt.lat) for pt in oaza_pts}
+            unmatched_19b = [
+                (pt, pc, pt_geom)
+                for (pt, pc), pt_geom in zip(resolved_oaza, point_geoms, strict=True)
+                if pc in still_unmatched_normal and (pt.town_norm, pt.lon, pt.lat) in oaza_sigs
+            ]
+            matched_19b = [
+                (pt, pc, pt_geom)
+                for (pt, pc), pt_geom in zip(resolved_oaza, point_geoms, strict=True)
+                if pc not in still_unmatched_normal and (pt.town_norm, pt.lon, pt.lat) in oaza_sigs
+            ]
+            if unmatched_19b:
+                for idx in cw_indices_by_muni.get(muni, ()):
+                    rec = updated_crosswalk[idx]
+                    if not rec.postcode or rec.match_tier in _EXCLUDED_SB2_HOST_TIERS:
+                        continue
+                    if rec.key_code and key_code_counts[(muni, rec.key_code)] > 1:
+                        continue
+                    raw_geom = geometries.get((muni, rec.source_row))
+                    if raw_geom is None or raw_geom.is_empty:
+                        continue
+                    rounded = _to_rounded_geojson_and_geom(raw_geom, decimals=COORD_DECIMALS)
+                    if rounded is None:
+                        continue
+                    _, clean_geom = rounded
+
+                    inside_19b = [
+                        (pt, pc, pt_geom)
+                        for pt, pc, pt_geom in unmatched_19b
+                        if pc != rec.postcode and clean_geom.contains(pt_geom)
+                    ]
+                    if not inside_19b:
+                        continue
+                    utm_tf = get_utm_transformer(inside_19b[0][0].lon)
+                    clean_geom_utm = project_to_utm(clean_geom, utm_tf)
+                    interior_children: list[tuple[_OazaPoint, str]] = []
+                    for pt, pc, _pt_geom in inside_19b:
+                        pt_utm = Point(*utm_tf.transform(pt.lon, pt.lat))
+                        if (
+                            float(clean_geom_utm.boundary.distance(pt_utm))
+                            >= _SB2_MIN_INTERIOR_DIST_M
+                        ):
+                            interior_children.append((pt, pc))
+                    if not interior_children:
+                        continue
+
+                    parent_19b_pts = [
+                        (pt, pc)
+                        for pt, pc, pt_geom in matched_19b
+                        if pc == rec.postcode and clean_geom.covers(pt_geom)
+                    ]
+                    sb2_candidates_by_pref[muni[:2]].append(
+                        (muni, idx, clean_geom, interior_children, parent_19b_pts)
+                    )
+
+    # Pass S-B2: Non-prefix interior-cluster parent split (e.g. 富士市 天間/中里/三ツ沢/森島/船津)
+    # 19.0b >= 15m 内包かつ MLIT 20.0a が対象町名で 5点以上厳密内包する場合のみ 20.0a 点群で分割し、
+    # 北見市「大通東」・帯広市「西三条北一丁目」(2.2m境界ズレ)等の誤分割を防止する。
+    if sb2_candidates_by_pref:
+        postal_towns_by_muni_pc: dict[tuple[str, str], set[str]] = defaultdict(set)
+        for prow in postal_rows:
+            if prow.category in ("building_floor", "remainder", "homonym_touri"):
+                continue
+            if prow.base_town_norm:
+                postal_towns_by_muni_pc[(prow.municipality, prow.postcode)].add(prow.base_town_norm)
+            for exp in prow.expanded_towns_norm:
+                if exp:
+                    postal_towns_by_muni_pc[(prow.municipality, prow.postcode)].add(exp)
+
+        for pref_code, host_items in sorted(sb2_candidates_by_pref.items()):
+            mlit_20a_path = (
+                raw_dir
+                / sources_cfg.mlit_isj_raw_subdir
+                / f"{pref_code}000-{sources_cfg.mlit_isj_version}.zip"
+            )
+            if not mlit_20a_path.is_file():
+                continue
+
+            pref_rules: dict[tuple[str, str], SplitRuleSpec] = {}
+            ambiguous_rule_keys: set[tuple[str, str]] = set()
+
+            def _register_rule_key(
+                m_code: str,
+                key_town: str,
+                rule_spec: SplitRuleSpec,
+                rules_map: dict[tuple[str, str], SplitRuleSpec] = pref_rules,
+                ambig_set: set[tuple[str, str]] = ambiguous_rule_keys,
+            ) -> None:
+                if not key_town:
+                    return
+                rkey = (m_code, key_town)
+                if rkey in ambig_set:
+                    return
+                existing = rules_map.get(rkey)
+                if (
+                    existing is not None
+                    and existing.catchall_postcode != rule_spec.catchall_postcode
+                ):
+                    del rules_map[rkey]
+                    ambig_set.add(rkey)
+                else:
+                    rules_map[rkey] = rule_spec
+
+            for muni, host_idx, _clean_geom, interior_children, _parent_19b in host_items:
+                parent_rec = updated_crosswalk[host_idx]
+                ward_name = parent_rec.ward_name or merged_wards.get(muni, "")
+                parent_rule = SplitRuleSpec(
+                    municipality=muni,
+                    ward_name=ward_name,
+                    town_norm=parent_rec.s_name_norm,
+                    explicit_rules=(),
+                    catchall_postcode=parent_rec.postcode,
+                    fallback_postcode=parent_rec.postcode,
+                )
+                parent_keys = set(_candidate_town_keys(parent_rec))
+                for ptown in postal_towns_by_muni_pc.get((muni, parent_rec.postcode), ()):
+                    parent_keys.add(ptown)
+                    stripped_p = _LEADING_OAZA_RE.sub("", ptown)
+                    if stripped_p:
+                        parent_keys.add(stripped_p)
+                for pkey in sorted(parent_keys):
+                    _register_rule_key(muni, pkey, parent_rule)
+
+                for pt_19b, child_pc in interior_children:
+                    child_rule = SplitRuleSpec(
+                        municipality=muni,
+                        ward_name=ward_name,
+                        town_norm=pt_19b.town_norm,
+                        explicit_rules=(),
+                        catchall_postcode=child_pc,
+                        fallback_postcode=child_pc,
+                    )
+                    child_keys = {pt_19b.town_norm}
+                    for ptown in postal_towns_by_muni_pc.get((muni, child_pc), ()):
+                        child_keys.add(ptown)
+                    for ckey in list(child_keys):
+                        stripped_c = _LEADING_OAZA_RE.sub("", ckey)
+                        if stripped_c:
+                            child_keys.add(stripped_c)
+                    for ckey in sorted(child_keys):
+                        _register_rule_key(muni, ckey, child_rule)
+
+            if not pref_rules:
+                continue
+            mlit_pts = load_mlit_block_points(
+                mlit_zip_path=mlit_20a_path,
+                rules_by_town=pref_rules,
+                wards=merged_wards,
+                municipality_crosswalk=muni_cw,
+            )
+            mlit_by_muni: dict[str, list[MlitBlockPoint]] = defaultdict(list)
+            for mp in mlit_pts:
+                mlit_by_muni[mp.municipality].append(mp)
+
+            for muni, host_idx, clean_geom, interior_children, parent_19b_pts in host_items:
+                parent_rec = updated_crosswalk[host_idx]
+                muni_mlit = mlit_by_muni.get(muni, [])
+                if not muni_mlit:
+                    continue
+
+                child_pc_set = {pc for _, pc in interior_children}
+                allowed_pcs = {parent_rec.postcode} | child_pc_set
+                inside_by_pc: dict[str, list[MlitBlockPoint]] = defaultdict(list)
+                for mp in muni_mlit:
+                    if mp.postcode in allowed_pcs and clean_geom.covers(Point(mp.lon, mp.lat)):
+                        inside_by_pc[mp.postcode].append(mp)
+
+                corroborated_child_pcs = sorted(
+                    pc
+                    for pc in child_pc_set
+                    if len(inside_by_pc.get(pc, ())) >= _SB2_MIN_20A_POINTS
+                )
+                if not corroborated_child_pcs:
+                    continue
+
+                ward_name = parent_rec.ward_name or merged_wards.get(muni, "")
+                child_pts_20a = [mp for pc in corroborated_child_pcs for mp in inside_by_pc[pc]]
+                parent_pts_20a = list(inside_by_pc.get(parent_rec.postcode, ()))
+                if not parent_pts_20a and parent_19b_pts:
+                    parent_pts_20a = [
+                        MlitBlockPoint(
+                            municipality=muni,
+                            ward_name=ward_name,
+                            town_norm=pt.town_norm,
+                            ban=0,
+                            ban_raw=pt.town_raw,
+                            lon=pt.lon,
+                            lat=pt.lat,
+                            postcode=parent_rec.postcode,
+                            has_go_level_approx=False,
+                            unassigned_ban=False,
+                        )
+                        for pt, _ in parent_19b_pts
+                    ]
+                if not parent_pts_20a:
+                    rep = clean_geom.representative_point()
+                    rep_lon = round(float(rep.x), COORD_DECIMALS)
+                    rep_lat = round(float(rep.y), COORD_DECIMALS)
+                    existing_coords = {(p.lon, p.lat) for p in child_pts_20a}
+                    if (rep_lon, rep_lat) in existing_coords:
+                        rep_lon = round(rep_lon + 10.0 ** (-COORD_DECIMALS), COORD_DECIMALS)
+                    parent_pts_20a = [
+                        MlitBlockPoint(
+                            municipality=muni,
+                            ward_name=ward_name,
+                            town_norm=parent_rec.s_name_norm,
+                            ban=0,
+                            ban_raw=parent_rec.s_name,
+                            lon=rep_lon,
+                            lat=rep_lat,
+                            postcode=parent_rec.postcode,
+                            has_go_level_approx=False,
+                            unassigned_ban=False,
+                        )
+                    ]
+
+                pieces = _voronoi_split_single_feature(
+                    rec=parent_rec,
+                    feat_geom=clean_geom,
+                    town_norm=parent_rec.s_name_norm,
+                    pts=parent_pts_20a + child_pts_20a,
+                    towns_by_code=towns_by_code,
+                    ward_name=ward_name,
+                )
+                tagged = [replace(p, split_method="mlit_oaza_spatial_voronoi") for p in pieces]
+                piece_pcs = {p.postcode for p in tagged}
+                if (
+                    len(tagged) >= 2
+                    and parent_rec.postcode in piece_pcs
+                    and bool(piece_pcs & set(corroborated_child_pcs))
+                ):
+                    spatial_pieces.extend(tagged)
+                    updated_crosswalk[host_idx] = replace(
+                        parent_rec,
+                        postcode="",
+                        match_tier="oaza_spatial_split",
+                        match_rule="mlit_oaza_parent_cluster_split",
+                        conflict_postcodes=";".join(sorted(piece_pcs)),
+                    )
+                    parent_cluster_split_features += 1
+
     extra_matched = [
         (piece.municipality, piece.postcode, "split_oaza_spatial") for piece in spatial_pieces
     ]
@@ -642,6 +968,7 @@ def resolve_oaza_koaza_spatial(
         "remainder_rescued_1to1": remainder_rescued_1to1,
         "remainder_split_features": remainder_split_features,
         "parent_koaza_split_features": parent_koaza_split_features,
+        "parent_cluster_split_features": parent_cluster_split_features,
         "spatial_split_pieces": len(spatial_pieces),
     }
     return updated_crosswalk, updated_status, spatial_pieces, summary

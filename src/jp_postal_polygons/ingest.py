@@ -24,6 +24,8 @@ from jp_postal_polygons.config import (
     RegionSpec,
     SourcesConfig,
     _extract_municipalities_for_prefs_from_postal,
+    abr_town_pos_url,
+    abr_town_url,
     estat_url,
     load_regions,
     load_sources_config,
@@ -138,7 +140,12 @@ def _build_entry_metadata(
     version: str | None = None,
 ) -> dict[str, str | int]:
     """Create deterministic manifest metadata dict for a downloaded file."""
-    rel_path = path.resolve().relative_to(ROOT_DIR.resolve()).as_posix()
+    abs_path = Path(os.path.abspath(path))
+    abs_root = Path(os.path.abspath(ROOT_DIR))
+    if abs_path.is_relative_to(abs_root):
+        rel_path = abs_path.relative_to(abs_root).as_posix()
+    else:
+        rel_path = path.resolve().relative_to(ROOT_DIR.resolve()).as_posix()
     entry: dict[str, str | int] = {
         "relative_path": rel_path,
         "sha256": _sha256_file(path),
@@ -275,17 +282,70 @@ def _fetch_mlit_oaza_isj_pref(
     )
 
 
+def _fetch_abr_pref_archive(
+    pref_code: str,
+    subdir: str,
+    filename_template: str,
+    url_builder: Callable[[str], str],
+    force: bool,
+    entry_type: str,
+) -> tuple[str, dict[str, str | int]]:
+    """Download a Digital Agency ABR prefecture archive unless valid and force is False."""
+    url = url_builder(pref_code)
+    dest = RAW_DIR / subdir / filename_template.format(pref_code=pref_code)
+    if force or not _is_valid_isj_zip(dest):
+        _download_to_path(url, dest, _is_valid_isj_zip)
+    return pref_code, _build_entry_metadata(dest, url, entry_type=entry_type)
+
+
+def _fetch_abr_town_pref(
+    pref_code: str,
+    force: bool,
+    sources: SourcesConfig | None = None,
+) -> tuple[str, dict[str, str | int]]:
+    """Download Digital Agency ABR town master archive unless valid and force is False."""
+    cfg = sources or load_sources_config()
+    return _fetch_abr_pref_archive(
+        pref_code=pref_code,
+        subdir=cfg.abr_town_raw_subdir,
+        filename_template="mt_town_pref{pref_code}.csv.zip",
+        url_builder=abr_town_url,
+        force=force,
+        entry_type="digital_agency_abr_town",
+    )
+
+
+def _fetch_abr_town_pos_pref(
+    pref_code: str,
+    force: bool,
+    sources: SourcesConfig | None = None,
+) -> tuple[str, dict[str, str | int]]:
+    """Download Digital Agency ABR town position archive unless valid and force is False."""
+    cfg = sources or load_sources_config()
+    return _fetch_abr_pref_archive(
+        pref_code=pref_code,
+        subdir=cfg.abr_town_pos_raw_subdir,
+        filename_template="mt_town_pos_pref{pref_code}.csv.zip",
+        url_builder=abr_town_pos_url,
+        force=force,
+        entry_type="digital_agency_abr_town_pos",
+    )
+
+
 def fetch_region(
     region: RegionSpec,
     force: bool = False,
     include_oaza: bool = False,
+    include_abr: bool = False,
 ) -> dict:
-    """Fetch raw Japan Post, e-Stat, and MLIT ISJ archives for a region and merge into manifest.json."""
+    """Fetch raw Japan Post, e-Stat, MLIT ISJ, and optional ABR archives into manifest.json."""
     sources = load_sources_config()
     estat_key = sources.estat_manifest_key
     estat_subdir = sources.estat_raw_subdir
     mlit_isj_key = sources.mlit_isj_raw_subdir
     mlit_oaza_key = sources.mlit_oaza_isj_raw_subdir
+    abr_town_key = sources.abr_town_raw_subdir
+    abr_pos_key = sources.abr_town_pos_raw_subdir
 
     existing_manifest = _load_existing_manifest()
     postal_entry = _fetch_postal(force=force, existing_manifest=existing_manifest)
@@ -349,6 +409,25 @@ def fetch_region(
             )
             merged_oaza[code] = oaza_entry
 
+    existing_abr_town = existing_manifest.get(abr_town_key)
+    merged_abr_town: dict[str, dict[str, str | int]] = (
+        dict(existing_abr_town) if isinstance(existing_abr_town, dict) else {}
+    )
+    existing_abr_pos = existing_manifest.get(abr_pos_key)
+    merged_abr_pos: dict[str, dict[str, str | int]] = (
+        dict(existing_abr_pos) if isinstance(existing_abr_pos, dict) else {}
+    )
+    if include_abr:
+        for pref_code in sorted(region.pref_codes):
+            code, abr_town_entry = _fetch_abr_town_pref(
+                pref_code=pref_code, force=force, sources=sources
+            )
+            merged_abr_town[code] = abr_town_entry
+            code_pos, abr_pos_entry = _fetch_abr_town_pos_pref(
+                pref_code=pref_code, force=force, sources=sources
+            )
+            merged_abr_pos[code_pos] = abr_pos_entry
+
     manifest: dict = {
         estat_key: {code: merged_estat[code] for code in sorted(merged_estat)},
         mlit_isj_key: {code: merged_mlit[code] for code in sorted(merged_mlit)},
@@ -356,6 +435,10 @@ def fetch_region(
     }
     if include_oaza or merged_oaza:
         manifest[mlit_oaza_key] = {code: merged_oaza[code] for code in sorted(merged_oaza)}
+    if include_abr or merged_abr_town:
+        manifest[abr_town_key] = {code: merged_abr_town[code] for code in sorted(merged_abr_town)}
+    if include_abr or merged_abr_pos:
+        manifest[abr_pos_key] = {code: merged_abr_pos[code] for code in sorted(merged_abr_pos)}
 
     MANIFEST_PATH.parent.mkdir(parents=True, exist_ok=True)
     MANIFEST_PATH.write_text(
@@ -365,7 +448,11 @@ def fetch_region(
     return manifest
 
 
-def fetch_all(force: bool = False, include_oaza: bool = False) -> dict:
+def fetch_all(
+    force: bool = False,
+    include_oaza: bool = False,
+    include_abr: bool = False,
+) -> dict:
     """Fetch all regions configured in config/regions.json."""
     regions = load_regions()
     if not regions:
@@ -379,7 +466,9 @@ def fetch_all(force: bool = False, include_oaza: bool = False) -> dict:
     manifest: dict = {}
     for region_id in sorted(regions.keys()):
         resolved = resolve_region(region=region_id)
-        manifest = fetch_region(resolved, force=force, include_oaza=include_oaza)
+        manifest = fetch_region(
+            resolved, force=force, include_oaza=include_oaza, include_abr=include_abr
+        )
     return manifest
 
 
@@ -434,6 +523,8 @@ def verify_manifest(region: RegionSpec | None = None) -> dict:
     estat_key = sources.estat_manifest_key
     mlit_isj_key = sources.mlit_isj_raw_subdir
     mlit_oaza_key = sources.mlit_oaza_isj_raw_subdir
+    abr_town_key = sources.abr_town_raw_subdir
+    abr_pos_key = sources.abr_town_pos_raw_subdir
 
     required_keys = ("postal", estat_key, mlit_isj_key)
     for key in required_keys:
@@ -444,8 +535,9 @@ def verify_manifest(region: RegionSpec | None = None) -> dict:
         raise ValueError(f"Manifest section {estat_key} must be an object")
     if not isinstance(manifest[mlit_isj_key], dict):
         raise ValueError(f"Manifest section {mlit_isj_key} must be an object")
-    if mlit_oaza_key in manifest and not isinstance(manifest[mlit_oaza_key], dict):
-        raise ValueError(f"Manifest section {mlit_oaza_key} must be an object")
+    for opt_key in (mlit_oaza_key, abr_town_key, abr_pos_key):
+        if opt_key in manifest and not isinstance(manifest[opt_key], dict):
+            raise ValueError(f"Manifest section {opt_key} must be an object")
 
     _verify_entry(manifest["postal"], "postal")
 
@@ -472,11 +564,12 @@ def verify_manifest(region: RegionSpec | None = None) -> dict:
                 raise ValueError(f"Manifest {mlit_isj_key} missing prefecture: {pref_code}")
             _verify_entry(mlit_map[pref_code], f"{mlit_isj_key}.{pref_code}")
 
-        if mlit_oaza_key in manifest:
-            oaza_map = manifest[mlit_oaza_key]
-            for pref_code in sorted(region.pref_codes):
-                if pref_code in oaza_map:
-                    _verify_entry(oaza_map[pref_code], f"{mlit_oaza_key}.{pref_code}")
+        for opt_key in (mlit_oaza_key, abr_town_key, abr_pos_key):
+            if opt_key in manifest:
+                opt_map = manifest[opt_key]
+                for pref_code in sorted(region.pref_codes):
+                    if pref_code in opt_map:
+                        _verify_entry(opt_map[pref_code], f"{opt_key}.{pref_code}")
     else:
         entries = list(_iter_manifest_entries(manifest))
         if not entries:
@@ -518,12 +611,19 @@ def main() -> None:
         action="store_true",
         help="Also download MLIT Oaza ISJ oaza/chome archives.",
     )
+    parser.add_argument(
+        "--include-abr",
+        action="store_true",
+        help="Also download Digital Agency ABR town and town position archives.",
+    )
     args = parser.parse_args()
 
     sources = load_sources_config()
     estat_key = sources.estat_manifest_key
     mlit_isj_key = sources.mlit_isj_raw_subdir
     mlit_oaza_key = sources.mlit_oaza_isj_raw_subdir
+    abr_town_key = sources.abr_town_raw_subdir
+    abr_pos_key = sources.abr_town_pos_raw_subdir
 
     if args.region or args.pref or args.municipalities:
         needs_postal = bool(args.pref and not args.region and not args.municipalities)
@@ -539,31 +639,44 @@ def main() -> None:
             pref=args.pref,
             municipalities=args.municipalities,
         )
-        manifest = fetch_region(region_spec, force=args.force, include_oaza=args.include_oaza)
+        manifest = fetch_region(
+            region_spec,
+            force=args.force,
+            include_oaza=args.include_oaza,
+            include_abr=args.include_abr,
+        )
         verified = verify_manifest(region_spec)
         cw = load_municipality_crosswalk()
         estat_count = len(source_estat_codes_for_targets(region_spec.municipality_codes, cw))
         mlit_count = len(region_spec.pref_codes)
-        oaza_part = (
-            f", {mlit_oaza_key}={len(verified[mlit_oaza_key])}" if mlit_oaza_key in verified else ""
+        extra_parts = "".join(
+            f", {key}={len(verified[key])}"
+            for key in (mlit_oaza_key, abr_town_key, abr_pos_key)
+            if key in verified
         )
         print(
             f"Ingest complete ({region_spec.region_id}): postal=1, "
             f"{estat_key}={estat_count} (total_manifest={len(verified[estat_key])}), "
             f"{mlit_isj_key}={mlit_count} (total_manifest={len(verified[mlit_isj_key])})"
-            f"{oaza_part}, manifest_verified={manifest == verified}"
+            f"{extra_parts}, manifest_verified={manifest == verified}"
         )
     else:
-        manifest = fetch_all(force=args.force, include_oaza=args.include_oaza)
+        manifest = fetch_all(
+            force=args.force,
+            include_oaza=args.include_oaza,
+            include_abr=args.include_abr,
+        )
         verified = verify_manifest()
         estat_count = len(verified.get(estat_key, {}))
-        mlit_count = len(verified.get(mlit_isj_key, {}))
-        oaza_part = (
-            f", {mlit_oaza_key}={len(verified[mlit_oaza_key])}" if mlit_oaza_key in verified else ""
+        mlit_count = len(verified.get(mlit_key := mlit_isj_key, {}))
+        extra_parts = "".join(
+            f", {key}={len(verified[key])}"
+            for key in (mlit_oaza_key, abr_town_key, abr_pos_key)
+            if key in verified
         )
         print(
             f"Ingest complete (all): postal=1, {estat_key}={estat_count}, "
-            f"{mlit_isj_key}={mlit_count}{oaza_part}, manifest_verified={manifest == verified}"
+            f"{mlit_key}={mlit_count}{extra_parts}, manifest_verified={manifest == verified}"
         )
 
 

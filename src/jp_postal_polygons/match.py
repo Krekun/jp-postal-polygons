@@ -846,13 +846,37 @@ def _lookup_override(
 
 
 _PAREN_ANY_RE = re.compile(r"[（(][^）)]*[）)]")
+_FIRST_PAREN_CONTENT_RE = re.compile(r"[（(]([^）)]+)[）)]")
 _LEADING_OAZA_RE = re.compile(r"^(?:大字|字)")
+_MEDIAL_OAZA_ONLY_RE = re.compile(r"(?<=.)大字(?=.)")
 _MIDDLE_ALL_OAZA_RE = re.compile(r"(?:大字|字)")
 _POSTAL_CHOMURA_PREFIX_RE = re.compile(r"^(.{2,}?[町村])(.+)$")
 
 
 _NUMERIC_PAREN_TOK_RE = re.compile(
     r"^[0-9０-９一二三四五六七八九十百〇~〜～\-−‐番地号のみ以上以下以降以外その他]+$"
+)
+_BANCHI_QUALIFIER_TOK_RE = re.compile(r"(?:[0-9０-９]|番地|無番地|丁目|番|号)")
+_NON_TOWN_PAREN_TOKENS: frozenset[str] = frozenset(
+    {
+        "北",
+        "南",
+        "東",
+        "西",
+        "上",
+        "下",
+        "中",
+        "新",
+        "旧",
+        "本",
+        "内",
+        "外",
+        "上流",
+        "下流",
+        "右岸",
+        "左岸",
+        "飛地",
+    }
 )
 _STRIP_GOU_RE = re.compile(r"\d+号$")
 _STRIP_CHO_UNIT_RE = re.compile(r"\d+丁$")
@@ -898,12 +922,179 @@ def _extract_estat_oaza_candidates(s_name_norm: str) -> tuple[str, str] | None:
     return raw_before_aza, stripped_before_aza
 
 
+def _build_muni_postal_towns(
+    postal_rows: Sequence[ParsedPostalRow],
+) -> dict[str, list[tuple[str, str, str]]]:
+    """Build per-municipality non-building/non-remainder/non-homonym town list."""
+    muni_row_counts = Counter(row.municipality for row in postal_rows)
+    muni_postal_towns: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
+    for row in postal_rows:
+        m = row.municipality
+        if row.category in ("building_floor", "remainder", "homonym_touri"):
+            continue
+        if is_whole_municipality_ichien(row.town_raw, muni_row_counts[m]):
+            continue
+        cands = row.expanded_towns_norm if row.expanded_towns_norm else (row.base_town_norm,)
+        for cand in cands:
+            if cand:
+                muni_postal_towns[m].append((cand, normalize_relaxed(cand), row.postcode))
+    return muni_postal_towns
+
+
+def _has_competing_child_in_towns(
+    muni_postal_towns: Mapping[str, list[tuple[str, str, str]]],
+    muni: str,
+    prefix: str,
+    *,
+    ignore_prefix: str | None = None,
+    strip_medial_oaza: bool = False,
+) -> bool:
+    """Return True if municipality has a longer non-chome town starting with prefix."""
+    pref_rel = normalize_relaxed(prefix)
+    pref_med = _MEDIAL_OAZA_ONLY_RE.sub("", prefix) if strip_medial_oaza else prefix
+    pref_med_rel = normalize_relaxed(pref_med) if strip_medial_oaza else pref_rel
+    ignore_rel = normalize_relaxed(ignore_prefix) if ignore_prefix else None
+    for base_norm, base_rel, _ in muni_postal_towns.get(muni, ()):
+        if ignore_prefix and (
+            base_norm == ignore_prefix
+            or strip_chome(base_norm) == ignore_prefix
+            or (ignore_rel and (base_rel == ignore_rel or strip_chome(base_rel) == ignore_rel))
+        ):
+            continue
+        if (
+            len(base_norm) > len(prefix)
+            and base_norm.startswith(prefix)
+            and strip_chome(base_norm) != prefix
+        ):
+            return True
+        if (
+            len(base_rel) > len(pref_rel)
+            and base_rel.startswith(pref_rel)
+            and strip_chome(base_rel) != pref_rel
+        ):
+            return True
+        if strip_medial_oaza:
+            base_med = _MEDIAL_OAZA_ONLY_RE.sub("", base_norm)
+            base_med_rel = _MEDIAL_OAZA_ONLY_RE.sub("", base_rel)
+            if (
+                len(base_med) > len(pref_med)
+                and base_med.startswith(pref_med)
+                and strip_chome(base_med) != pref_med
+            ):
+                return True
+            if (
+                len(base_med_rel) > len(pref_med_rel)
+                and base_med_rel.startswith(pref_med_rel)
+                and strip_chome(base_med_rel) != pref_med_rel
+            ):
+                return True
+    return False
+
+
+def koaza_overlaps_explicit_tokens(
+    koaza_tail: str,
+    explicit_tokens: tuple[tuple[str, str], ...],
+) -> bool:
+    """Return True if koaza_tail equals or prefix-overlaps any explicit sibling token."""
+    koaza_rel = normalize_relaxed(koaza_tail)
+    return any(
+        koaza_tail == t_norm
+        or t_norm.startswith(koaza_tail)
+        or koaza_tail.startswith(t_norm)
+        or koaza_rel == t_rel
+        or t_rel.startswith(koaza_rel)
+        or koaza_rel.startswith(t_rel)
+        for t_norm, t_rel in explicit_tokens
+    )
+
+
+def build_pure_koaza_catchall_by_base(
+    muni_postal_rows: Sequence[ParsedPostalRow],
+    muni_row_count: int | None = None,
+) -> dict[str, tuple[str, tuple[tuple[str, str], ...]]]:
+    """Build pure-koaza (その他) catchall map keyed by base town name for one municipality.
+
+    Only qualifies base town groups that consist exclusively of banchi_split rows
+    with exactly 1 catchall postcode, >=1 explicit koaza-only sibling row, and zero
+    numeric/chome/normal/touri siblings (preventing numeric-banchi spillover such as
+    青森市 滝沢字下川原 -> 滝沢（下川原190-1） or 名取市 下増田字南原 -> 下増田（南原無番地）).
+    """
+    row_count = len(muni_postal_rows) if muni_row_count is None else muni_row_count
+    rows_by_base: dict[str, list[ParsedPostalRow]] = defaultdict(list)
+    for row in muni_postal_rows:
+        if row.category in ("building_floor", "remainder"):
+            continue
+        if is_whole_municipality_ichien(row.town_raw, row_count):
+            continue
+        base_stripped = _LEADING_OAZA_RE.sub("", row.base_town_norm)
+        for b_name in dict.fromkeys(b for b in (row.base_town_norm, base_stripped) if len(b) >= 2):
+            rows_by_base[b_name].append(row)
+
+    result: dict[str, tuple[str, tuple[tuple[str, str], ...]]] = {}
+    for b_name, rows in sorted(rows_by_base.items()):
+        if any(r.category != "banchi_split" for r in rows):
+            continue
+        catchall_pcs = {r.postcode for r in rows if r.is_other_catchall}
+        if len(catchall_pcs) != 1:
+            continue
+        non_catchall = [r for r in rows if not r.is_other_catchall]
+        if not non_catchall or not any(r.paren_detail for r in non_catchall):
+            continue
+
+        disqualified = False
+        explicit_tokens: set[tuple[str, str]] = set()
+        for r in non_catchall:
+            if (
+                r.direction_suffix_filter
+                or r.whole_chomes_norm
+                or any(rule_chome != r.base_town_norm for rule_chome, _ in r.partial_chome_rules)
+            ):
+                disqualified = True
+                break
+            detail_norm = normalize_text(r.paren_detail)
+            for part in re.split(r"[、・,]", detail_norm):
+                tok = part.strip()
+                if not tok or tok == "その他":
+                    continue
+                if _NUMERIC_PAREN_TOK_RE.match(tok) or _BANCHI_QUALIFIER_TOK_RE.search(tok):
+                    disqualified = True
+                    break
+                explicit_tokens.add((tok, normalize_relaxed(tok)))
+            if disqualified:
+                break
+
+        if not disqualified and explicit_tokens:
+            result[b_name] = (next(iter(catchall_pcs)), tuple(sorted(explicit_tokens)))
+
+    return result
+
+
+def _build_pure_koaza_catchall_index(
+    postal_rows: Sequence[ParsedPostalRow],
+    muni_row_counts: Counter[str],
+) -> dict[str, list[tuple[str, str, tuple[tuple[str, str], ...]]]]:
+    """Build pure-koaza (その他) catchall lookup keyed by municipality."""
+    rows_by_muni: dict[str, list[ParsedPostalRow]] = defaultdict(list)
+    for row in postal_rows:
+        rows_by_muni[row.municipality].append(row)
+
+    by_muni: dict[str, list[tuple[str, str, tuple[tuple[str, str], ...]]]] = {}
+    for m, m_rows in rows_by_muni.items():
+        base_map = build_pure_koaza_catchall_by_base(m_rows, muni_row_count=muni_row_counts[m])
+        if base_map:
+            entries = [(b_name, pc, toks) for b_name, (pc, toks) in base_map.items()]
+            entries.sort(key=lambda item: (-len(item[0]), item[0], item[1]))
+            by_muni[m] = entries
+    return by_muni
+
+
 def _run_pass26_oaza_parent(
     still_unmatched: list[tuple[int, EstatFeatureMeta]],
     postal_rows: Sequence[ParsedPostalRow],
     index: _PostalIndex,
     ward_names: Mapping[str, str],
     records_by_idx: dict[int, CrosswalkRecord],
+    muni_postal_towns: dict[str, list[tuple[str, str, str]]] | None = None,
 ) -> list[tuple[int, EstatFeatureMeta]]:
     """Match e-Stat koaza/parenthetical sub-areas to unambiguous parent Oaza postcodes.
 
@@ -913,7 +1104,8 @@ def _run_pass26_oaza_parent(
       宮城県栗原市「一迫字嶋躰境田前」→「一迫嶋躰」（字省略最長前方一致）。
     """
     muni_row_counts = Counter(row.municipality for row in postal_rows)
-    muni_postal_towns: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
+    if muni_postal_towns is None:
+        muni_postal_towns = _build_muni_postal_towns(postal_rows)
     koaza_paren_strict: dict[tuple[str, str], set[str]] = defaultdict(set)
     koaza_paren_rel: dict[tuple[str, str], set[str]] = defaultdict(set)
     chiwari_strict: dict[tuple[str, str], set[str]] = defaultdict(set)
@@ -929,7 +1121,6 @@ def _run_pass26_oaza_parent(
         cands = row.expanded_towns_norm if row.expanded_towns_norm else (row.base_town_norm,)
         for cand in cands:
             if cand:
-                muni_postal_towns[m].append((cand, normalize_relaxed(cand), row.postcode))
                 chi_m = _CHIWARI_BASE_RE.match(cand)
                 if chi_m is not None:
                     c_base = _LEADING_OAZA_RE.sub("", chi_m.group(1))
@@ -957,21 +1148,7 @@ def _run_pass26_oaza_parent(
                         koaza_paren_rel[(m, normalize_relaxed(key_str))].add(row.postcode)
 
     def _has_competing_child(muni: str, prefix: str) -> bool:
-        pref_rel = normalize_relaxed(prefix)
-        for base_norm, base_rel, _ in muni_postal_towns.get(muni, ()):
-            if (
-                len(base_norm) > len(prefix)
-                and base_norm.startswith(prefix)
-                and strip_chome(base_norm) != prefix
-            ):
-                return True
-            if (
-                len(base_rel) > len(pref_rel)
-                and base_rel.startswith(pref_rel)
-                and strip_chome(base_rel) != pref_rel
-            ):
-                return True
-        return False
+        return _has_competing_child_in_towns(muni_postal_towns, muni, prefix)
 
     def _try_direct_match(muni: str, cand: str) -> str | None:
         if not cand:
@@ -996,21 +1173,76 @@ def _run_pass26_oaza_parent(
                 aza_tail_counts[(feat.municipality, normalize_relaxed(tail))] += 1
 
     # Build unique prefix-free postal oaza lookup for Step 6 (e.g. 盛岡市 下太田新堰端 -> 下太田)
-    postal_unique_bases: dict[str, list[tuple[str, str, str]]] = {}
+    # plus medial-大字-stripped forms (M-16), bare town stems (M-17), and pure-koaza (その他) index (M-18).
+    pure_koaza_catchall = _build_pure_koaza_catchall_index(postal_rows, muni_row_counts)
+    bare_town_stems: dict[str, set[str]] = defaultdict(set)
+    postal_unique_bases: dict[str, list[tuple[str, str, str, str, str]]] = {}
+    cho_stem_bases: dict[str, list[tuple[str, str, str]]] = {}
+
     for m_code, items_m in muni_postal_towns.items():
         base_pcs: dict[str, set[str]] = defaultdict(set)
-        base_rel_pcs: dict[str, set[str]] = defaultdict(set)
+        base_med_pcs: dict[str, set[str]] = defaultdict(set)
         for b_norm, b_rel, pc in items_m:
             b_clean = _LEADING_OAZA_RE.sub("", strip_chome(b_norm))
+            b_rel_clean = _LEADING_OAZA_RE.sub("", strip_chome(b_rel))
+            for stem_cand in (strip_chome(b_norm), b_clean, strip_chome(b_rel), b_rel_clean):
+                if stem_cand:
+                    bare_town_stems[m_code].add(stem_cand)
             if len(b_clean) >= 2:
                 base_pcs[b_clean].add(pc)
-            if len(b_rel) >= 2:
-                base_rel_pcs[strip_chome(b_rel)].add(pc)
-        entries_m: list[tuple[str, str, str]] = []
-        for b_clean, pcs in base_pcs.items():
-            if len(pcs) == 1 and not _has_competing_child(m_code, b_clean):
-                entries_m.append((b_clean, normalize_relaxed(b_clean), next(iter(pcs))))
+                b_med = _MEDIAL_OAZA_ONLY_RE.sub("", b_clean)
+                if len(b_med) >= 2:
+                    base_med_pcs[b_med].add(pc)
+
+        entries_m: list[tuple[str, str, str, str, str]] = []
+        cho_entries_m: list[tuple[str, str, str]] = []
+        seen_entry_keys: set[tuple[str, str, str]] = set()
+        for b_clean, pcs in sorted(base_pcs.items()):
+            if len(pcs) != 1:
+                continue
+            pc = next(iter(pcs))
+            if not _has_competing_child(m_code, b_clean):
+                b_med = _MEDIAL_OAZA_ONLY_RE.sub("", b_clean)
+                ekey = (b_clean, b_med, pc)
+                if ekey not in seen_entry_keys:
+                    seen_entry_keys.add(ekey)
+                    entries_m.append(
+                        (b_clean, normalize_relaxed(b_clean), b_med, normalize_relaxed(b_med), pc)
+                    )
+            if b_clean.endswith("町") and len(b_clean) >= 3:
+                stem = b_clean[:-1]
+                stem_rel = normalize_relaxed(stem)
+                if (
+                    len(stem) >= 2
+                    and stem not in _GENERIC_2CHAR_OAZA_PREFIXES
+                    and stem not in bare_town_stems[m_code]
+                    and stem_rel not in bare_town_stems[m_code]
+                    and not _has_competing_child_in_towns(
+                        muni_postal_towns, m_code, stem, ignore_prefix=b_clean
+                    )
+                    and sum(
+                        1
+                        for u in unmatched_no_lead_list.get(m_code, ())
+                        if u.startswith(stem) and not u.startswith(b_clean)
+                    )
+                    >= 2
+                ):
+                    cho_entries_m.append((stem, stem_rel, pc))
+
+        for b_med, pcs in sorted(base_med_pcs.items()):
+            if len(pcs) != 1 or b_med in base_pcs:
+                continue
+            if not _has_competing_child_in_towns(
+                muni_postal_towns, m_code, b_med, strip_medial_oaza=True
+            ):
+                pc = next(iter(pcs))
+                ekey = ("", b_med, pc)
+                if ekey not in seen_entry_keys:
+                    seen_entry_keys.add(ekey)
+                    entries_m.append(("", "", b_med, normalize_relaxed(b_med), pc))
+
         postal_unique_bases[m_code] = entries_m
+        cho_stem_bases[m_code] = cho_entries_m
 
     def _try_koaza_paren(muni: str, cand: str) -> str | None:
         if not cand:
@@ -1084,7 +1316,49 @@ def _run_pass26_oaza_parent(
                 if matched_code is not None:
                     break
 
-        # 1. e-Stat inline parenthetical district strip (e.g. 八幡（八幡）大谷 -> 八幡大谷, 上奈良（有都）サグリ前 -> 上奈良)
+        # 0.75 Pure-koaza (その他) catchall routing (e.g. 仙台市青葉区 荒巻字青葉/三居沢 -> 9800845,
+        # 名古屋市緑区 鳴海町字母呂後 -> 4580801). Rejects parens, digits, competing towns, and any
+        # strict/relaxed overlap with explicit sibling paren tokens.
+        if (
+            matched_code is None
+            and "（" not in feat.s_name
+            and "(" not in feat.s_name
+            and m in pure_koaza_catchall
+        ):
+            catchall_entries = pure_koaza_catchall[m]
+            by_base = {b: (pc, toks) for b, pc, toks in catchall_entries}
+            cand_koaza_pairs: list[tuple[str, str, str, tuple[tuple[str, str], ...]]] = []
+            if "字" in s_stripped:
+                b_part, k_part = s_stripped.rsplit("字", 1)
+                b_part_nl = _LEADING_OAZA_RE.sub("", b_part)
+                for b_key in (b_part, b_part_nl):
+                    if b_key in by_base and k_part:
+                        pc_c, toks_c = by_base[b_key]
+                        cand_koaza_pairs.append((b_key, k_part, pc_c, toks_c))
+                        break
+            else:
+                for b_key, pc_c, toks_c in catchall_entries:
+                    if len(s_stripped) > len(b_key) and s_stripped.startswith(b_key):
+                        has_longer_town = any(
+                            len(bt) > len(b_key) and s_stripped.startswith(bt)
+                            for bt in bare_town_stems.get(m, ())
+                        )
+                        if not has_longer_town:
+                            cand_koaza_pairs.append((b_key, s_stripped[len(b_key) :], pc_c, toks_c))
+                        break
+
+            for _b_key, koaza_tail, pc_c, toks_c in cand_koaza_pairs:
+                if not koaza_tail or re.search(r"[0-9０-９()（）]", koaza_tail):
+                    continue
+                if _has_competing_child(m, feat.s_name_norm):
+                    continue
+                if not koaza_overlaps_explicit_tokens(koaza_tail, toks_c):
+                    matched_code = pc_c
+                    matched_rule = "postal_koaza_other_catchall"
+                    break
+
+        # 1. e-Stat inline parenthetical district strip (e.g. 八幡（八幡）大谷 -> 八幡大谷,
+        # 上奈良（有都）サグリ前 -> 上奈良, 向日市 寺戸（森本） -> 森本町).
         if matched_code is None and ("（" in feat.s_name or "(" in feat.s_name):
             no_paren = normalize_text(_PAREN_ANY_RE.sub("", feat.s_name))
             if no_paren and no_paren != feat.s_name_norm:
@@ -1099,6 +1373,33 @@ def _run_pass26_oaza_parent(
                     if code is not None:
                         matched_code = code
                         matched_rule = "estat_before_paren_parent"
+            if matched_code is None:
+                paren_match = _FIRST_PAREN_CONTENT_RE.search(feat.s_name)
+                if paren_match is not None:
+                    in_paren = normalize_text(paren_match.group(1))
+                    if (
+                        len(in_paren) >= 2
+                        and in_paren not in _NON_TOWN_PAREN_TOKENS
+                        and not _NUMERIC_PAREN_TOK_RE.match(in_paren)
+                    ):
+                        if not _has_competing_child(m, in_paren):
+                            code = _try_direct_match(m, in_paren)
+                            if code is not None:
+                                matched_code = code
+                                matched_rule = "estat_inline_paren_in_town"
+                        if matched_code is None and not in_paren.endswith("町"):
+                            in_paren_rel = normalize_relaxed(in_paren)
+                            m_stems = bare_town_stems.get(m, set())
+                            cand_cho = f"{in_paren}町"
+                            if (
+                                in_paren not in m_stems
+                                and in_paren_rel not in m_stems
+                                and not _has_competing_child(m, cand_cho)
+                            ):
+                                code = _try_direct_match(m, cand_cho)
+                                if code is not None:
+                                    matched_code = code
+                                    matched_rule = "estat_inline_paren_in_town"
 
         # 2. 字 parent Oaza / longest koaza prefix fallback / unique koaza tail
         if matched_code is None:
@@ -1219,14 +1520,36 @@ def _run_pass26_oaza_parent(
         ):
             s_target = s_stripped or feat.s_name_norm
             s_target_rel = normalize_relaxed(s_target)
-            prefix_cands: list[tuple[int, str]] = []
-            for b_clean, b_rel, pc in postal_unique_bases.get(m, ()):
-                if len(s_target) > len(b_clean) and s_target.startswith(b_clean):
+            has_medial_oaza = bool(_MEDIAL_OAZA_ONLY_RE.search(s_target))
+            s_target_med = _MEDIAL_OAZA_ONLY_RE.sub("", s_target) if has_medial_oaza else s_target
+            s_target_med_rel = normalize_relaxed(s_target_med) if has_medial_oaza else s_target_rel
+            prefix_cands: list[tuple[int, str, bool]] = []
+            for b_clean, b_rel, b_med, b_med_rel, pc in postal_unique_bases.get(m, ()):
+                used_medial = False
+                if b_clean and len(s_target) > len(b_clean) and s_target.startswith(b_clean):
                     matched_len = len(b_clean)
                     matched_base = b_clean
-                elif len(s_target_rel) > len(b_rel) and s_target_rel.startswith(b_rel):
+                elif b_rel and len(s_target_rel) > len(b_rel) and s_target_rel.startswith(b_rel):
                     matched_len = len(b_rel)
                     matched_base = b_rel
+                elif (
+                    b_med
+                    and (has_medial_oaza or not b_clean)
+                    and len(s_target_med) > len(b_med)
+                    and s_target_med.startswith(b_med)
+                ):
+                    matched_len = len(b_med)
+                    matched_base = b_med
+                    used_medial = True
+                elif (
+                    b_med_rel
+                    and (has_medial_oaza or not b_clean)
+                    and len(s_target_med_rel) > len(b_med_rel)
+                    and s_target_med_rel.startswith(b_med_rel)
+                ):
+                    matched_len = len(b_med_rel)
+                    matched_base = b_med_rel
+                    used_medial = True
                 else:
                     continue
 
@@ -1244,14 +1567,32 @@ def _run_pass26_oaza_parent(
                         >= 2
                     )
                 ):
-                    prefix_cands.append((matched_len, pc))
+                    prefix_cands.append((matched_len, pc, used_medial))
 
             if prefix_cands:
-                max_len = max(length for length, _ in prefix_cands)
-                top_pcs = {pc for length, pc in prefix_cands if length == max_len}
+                max_len = max(length for length, _, _ in prefix_cands)
+                top_hits = [(pc, um) for length, pc, um in prefix_cands if length == max_len]
+                top_pcs = {pc for pc, _ in top_hits}
                 if len(top_pcs) == 1:
                     matched_code = next(iter(top_pcs))
-                    matched_rule = "estat_oaza_prefix_parent"
+                    matched_rule = (
+                        "estat_oaza_prefix_medial_oaza"
+                        if any(um for _, um in top_hits)
+                        else "estat_oaza_prefix_parent"
+                    )
+            elif cho_stem_bases.get(m):
+                stem_cands: list[tuple[int, str]] = []
+                for stem, stem_rel, pc in cho_stem_bases[m]:
+                    if len(s_target) > len(stem) and s_target.startswith(stem):
+                        stem_cands.append((len(stem), pc))
+                    elif len(s_target_rel) > len(stem_rel) and s_target_rel.startswith(stem_rel):
+                        stem_cands.append((len(stem_rel), pc))
+                if stem_cands:
+                    max_len = max(length for length, _ in stem_cands)
+                    top_pcs = {pc for length, pc in stem_cands if length == max_len}
+                    if len(top_pcs) == 1:
+                        matched_code = next(iter(top_pcs))
+                        matched_rule = "estat_oaza_prefix_cho_stem"
 
         if matched_code is not None:
             records_by_idx[idx] = _make_record(
@@ -1606,9 +1947,11 @@ def build_postal_status_records(
     idx_obj = index if index is not None else _build_postal_index(list(postal_rows))
     matched_counts: Counter[tuple[str, str]] = Counter()
     matched_tiers: dict[tuple[str, str], set[str]] = defaultdict(set)
-    deferred_town_keys: set[tuple[str, str]] = set(idx_obj["partial_chome_map"]) | set(
+    banchi_deferred_town_keys: set[tuple[str, str]] = set(idx_obj["partial_chome_map"]) | set(
         idx_obj["whole_town_banchi"]
     )
+    deferred_town_keys: set[tuple[str, str]] = set(banchi_deferred_town_keys)
+    homonym_deferred_postcodes: set[tuple[str, str]] = set()
 
     all_nonfloor_by_key = idx_obj["all_nonfloor_by_key"]
     for key, codes in all_nonfloor_by_key.items():
@@ -1619,6 +1962,11 @@ def build_postal_status_records(
         if rec.postcode:
             matched_counts[(rec.municipality, rec.postcode)] += 1
             matched_tiers[(rec.municipality, rec.postcode)].add(rec.match_tier)
+        elif rec.match_tier == "homonym_touri_deferred":
+            for pc in rec.conflict_postcodes.split(";"):
+                pc_clean = pc.strip()
+                if pc_clean:
+                    homonym_deferred_postcodes.add((rec.municipality, pc_clean))
         elif rec.match_tier == "banchi_split_deferred":
             if rec.match_rule == "unnamed_land_oaza_split":
                 continue
@@ -1627,10 +1975,14 @@ def build_postal_status_records(
                 prefix = rec.match_rule.split(":", 1)[1]
                 if eff_name.startswith(prefix):
                     eff_name = eff_name[len(prefix) :]
-            deferred_town_keys.add((rec.municipality, rec.s_name_norm))
-            deferred_town_keys.add((rec.municipality, strip_chome(rec.s_name_norm)))
-            deferred_town_keys.add((rec.municipality, eff_name))
-            deferred_town_keys.add((rec.municipality, strip_chome(eff_name)))
+            for k in (
+                (rec.municipality, rec.s_name_norm),
+                (rec.municipality, strip_chome(rec.s_name_norm)),
+                (rec.municipality, eff_name),
+                (rec.municipality, strip_chome(eff_name)),
+            ):
+                deferred_town_keys.add(k)
+                banchi_deferred_town_keys.add(k)
 
     for muni_code, postcode, tier_label in extra_matched_pieces:
         if postcode:
@@ -1651,13 +2003,25 @@ def build_postal_status_records(
         if row.category == "building_floor":
             status = "building_floor_excluded"
         elif row.category == "homonym_touri":
-            status = "homonym_touri_deferred"
+            status = "matched" if count > 0 else "homonym_touri_deferred"
         elif row.category == "banchi_split":
-            status = (
-                "matched"
-                if (row.direction_suffix_filter and count > 0)
-                else ("partial_banchi_split" if count > 0 else "banchi_split_deferred")
-            )
+            # 例: 京都市下京区 川端町(その他 6008202)・上之町(その他 6008207) は
+            # 同一町名の通り名保留 (homonym_touri_deferred) に吸収される兄弟郵便番号のため、
+            # 実体のある番地分割待ち (banchi_split_deferred) ではなく homonym_touri_deferred へ揃える。
+            if (
+                count == 0
+                and (row.municipality, row.postcode) in homonym_deferred_postcodes
+                and (row.municipality, row.base_town_norm) not in banchi_deferred_town_keys
+            ):
+                status = "homonym_touri_deferred"
+            elif count > 0 and (
+                row.direction_suffix_filter
+                or "tier2_abr_touri_spatial"
+                in matched_tiers.get((row.municipality, row.postcode), set())
+            ):
+                status = "matched"
+            else:
+                status = "partial_banchi_split" if count > 0 else "banchi_split_deferred"
         elif count > 0:
             status = "matched"
         elif (row.municipality, row.base_town_norm) in deferred_town_keys or any(
@@ -1756,6 +2120,13 @@ def run_matching(
     index = _build_postal_index(postal_rows)
     remainder_code = index["remainder_code"]
     muni_named_postcodes = index["muni_named_postcodes"]
+    muni_postal_towns = _build_muni_postal_towns(postal_rows)
+    homonym_touri_details: dict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)
+    for row in postal_rows:
+        if row.category == "homonym_touri":
+            homonym_touri_details[(row.municipality, row.base_town_norm)].append(
+                (row.postcode, normalize_text(row.paren_detail))
+            )
     sorted_features = sorted(
         estat_features,
         key=lambda f: (f.municipality, f.source_row, f.key_code, f.s_name),
@@ -1877,6 +2248,65 @@ def run_matching(
             if res is None and stripped:
                 res = _match_relaxed_against_index(m, stripped, index)
                 is_relaxed = res is not None
+            # Pass 2 接頭辞剥離後に括弧が残るケース:
+            # 1) 京都市上京区 滋野近衛町(油小路通) / 仁和西町(天神西入) 等は括弧前が homonym_touri のため、
+            #    通り名ヒントで1意特定できれば確定し、特定不能なら homonym_touri_deferred へ送って
+            #    6020000 (tier3_remainder) への誤流出を防止する。
+            # 2) 京都市伏見区 桃山桃山町泰長老(観月橋団地 等（DBF 切り詰め含む）は競合子町名がない場合のみ
+            #    括弧前町名 (桃山町泰長老 -> 6128034) へ確定する。
+            if res is None and stripped and "(" in stripped:
+                before_paren, after_open = stripped.split("(", 1)
+                in_paren = after_open.rstrip(")")
+                if len(before_paren) >= 2:
+                    paren_res = _match_name_against_index(m, before_paren, index)
+                    if paren_res is None:
+                        paren_res = _match_relaxed_against_index(m, before_paren, index)
+                    if paren_res is not None:
+                        p_code, p_tier, _p_rule, p_conflicts = paren_res
+                        if p_tier == "homonym_touri_deferred":
+                            hint_pcs: set[str] = set()
+                            if in_paren:
+                                in_paren_rel = normalize_relaxed(in_paren)
+                                candidate_rows = (
+                                    homonym_touri_details.get((m, before_paren))
+                                    or homonym_touri_details.get((m, strip_chome(before_paren)))
+                                    or ()
+                                )
+                                for cand_pc, detail_norm in candidate_rows:
+                                    if in_paren in detail_norm or (
+                                        in_paren_rel
+                                        and in_paren_rel in normalize_relaxed(detail_norm)
+                                    ):
+                                        hint_pcs.add(cand_pc)
+                            if len(hint_pcs) == 1:
+                                records_by_idx[idx] = _make_record(
+                                    feat,
+                                    ward_name,
+                                    next(iter(hint_pcs)),
+                                    "tier2_group_prefix_strip",
+                                    f"kihon1_prefix_touri_hint:{selected_prefix}",
+                                )
+                                continue
+                            records_by_idx[idx] = _make_record(
+                                feat,
+                                ward_name,
+                                "",
+                                "homonym_touri_deferred",
+                                f"kihon1_prefix:{selected_prefix}",
+                                p_conflicts,
+                            )
+                            continue
+                        if p_code and not _has_competing_child_in_towns(
+                            muni_postal_towns, m, before_paren
+                        ):
+                            records_by_idx[idx] = _make_record(
+                                feat,
+                                ward_name,
+                                p_code,
+                                "tier2_group_prefix_strip",
+                                f"kihon1_prefix_before_paren:{selected_prefix}",
+                            )
+                            continue
             if res is None:
                 still_unmatched.append((idx, feat))
                 continue
@@ -1926,6 +2356,7 @@ def run_matching(
         index=index,
         ward_names=ward_names,
         records_by_idx=records_by_idx,
+        muni_postal_towns=muni_postal_towns,
     )
 
     # Pass 2.6b: Municipality stem prefix stripping (e.g. 岩手県雫石町 雫石高前田 -> 高前田)

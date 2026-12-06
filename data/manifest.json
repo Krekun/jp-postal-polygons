@@ -1,4 +1,22 @@
 {
+  "abr_town": {
+    "26": {
+      "relative_path": "data/raw/abr_town/mt_town_pref26.csv.zip",
+      "sha256": "b206ae03b04f3e4c212cb7bfdf41b904691fef2bec0c1cd19b1358a102774262",
+      "size_bytes": 654753,
+      "type": "digital_agency_abr_town",
+      "url": "https://data.address-br.digital.go.jp/mt_town/pref/mt_town_pref26.csv.zip"
+    }
+  },
+  "abr_town_pos": {
+    "26": {
+      "relative_path": "data/raw/abr_town_pos/mt_town_pos_pref26.csv.zip",
+      "sha256": "14a2afa5ccc603f84f1b445aa31719f901f470752f8f98db9ee36ab54ee6da0d",
+      "size_bytes": 141049,
+      "type": "digital_agency_abr_town_pos",
+      "url": "https://data.address-br.digital.go.jp/mt_town_pos/pref/mt_town_pos_pref26.csv.zip"
+    }
+  },
   "estat_2020": {
     "01101": {
       "city_name": "札幌市中央区",

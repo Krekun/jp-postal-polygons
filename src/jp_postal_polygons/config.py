@@ -37,6 +37,12 @@ MLIT_ISJ_URL_TEMPLATE: str = (
 MLIT_OAZA_ISJ_URL_TEMPLATE: str = (
     "https://nlftp.mlit.go.jp/isj/dls/data/{version}/{pref_code}000-{version}.zip"
 )
+ABR_TOWN_URL_TEMPLATE: str = (
+    "https://data.address-br.digital.go.jp/mt_town/pref/mt_town_pref{pref_code}.csv.zip"
+)
+ABR_TOWN_POS_URL_TEMPLATE: str = (
+    "https://data.address-br.digital.go.jp/mt_town_pos/pref/mt_town_pos_pref{pref_code}.csv.zip"
+)
 
 
 @dataclass(frozen=True)
@@ -53,6 +59,8 @@ class SourcesConfig:
     mlit_oaza_isj_raw_subdir: str
     release_schema_version: str
     algorithm_version: str
+    abr_town_raw_subdir: str = "abr_town"
+    abr_town_pos_raw_subdir: str = "abr_town_pos"
 
 
 def load_sources_config(path: Path = SOURCES_CONFIG_PATH) -> SourcesConfig:
@@ -91,6 +99,8 @@ def load_sources_config(path: Path = SOURCES_CONFIG_PATH) -> SourcesConfig:
         mlit_oaza_isj_raw_subdir=str(raw["mlit_oaza_isj_raw_subdir"]),
         release_schema_version=str(raw["release_schema_version"]),
         algorithm_version=str(raw["algorithm_version"]),
+        abr_town_raw_subdir=str(raw.get("abr_town_raw_subdir", "abr_town")),
+        abr_town_pos_raw_subdir=str(raw.get("abr_town_pos_raw_subdir", "abr_town_pos")),
     )
 
 
@@ -283,6 +293,18 @@ def mlit_oaza_isj_url(pref_code: str, version: str = MLIT_OAZA_ISJ_VERSION) -> s
     """Build MLIT Oaza ISJ reference point archive URL for a prefecture."""
     norm_pref = _normalize_pref_code(pref_code)
     return MLIT_OAZA_ISJ_URL_TEMPLATE.format(version=version, pref_code=norm_pref)
+
+
+def abr_town_url(pref_code: str) -> str:
+    """Build Digital Agency ABR town master archive URL for a prefecture."""
+    norm_pref = _normalize_pref_code(pref_code)
+    return ABR_TOWN_URL_TEMPLATE.format(pref_code=norm_pref)
+
+
+def abr_town_pos_url(pref_code: str) -> str:
+    """Build Digital Agency ABR town representative point archive URL for a prefecture."""
+    norm_pref = _normalize_pref_code(pref_code)
+    return ABR_TOWN_POS_URL_TEMPLATE.format(pref_code=norm_pref)
 
 
 def override_paths_for_prefs(pref_codes: tuple[str, ...]) -> list[Path]:

@@ -56,3 +56,15 @@ SOFTWARE.
 Copyright (c) Digital Agency, Government of Japan (digital-go-jp/abr-geocoder)
 Licensed under the MIT License: https://opensource.org/licenses/MIT
 ```
+
+---
+
+## 2. Public Reference Datasets (Digital Agency Address Base Registry)
+
+In addition to Japan Post, e-Stat, and MLIT ISJ data (documented in [`docs/SOURCES.md`](docs/SOURCES.md)), optional spatial resolution uses the following public dataset when fetched via `--include-abr`:
+
+### 2.1 Digital Agency Address Base Registry (`mt_town` / `mt_town_pos`)
+- **Provider**: Digital Agency, Government of Japan (デジタル庁)
+- **Source**: https://www.digital.go.jp/policies/base_registry_address
+- **License**: **Public Data License (Version 1.0)** / **公共データ利用規約（第1.0版）** (CC BY 4.0 compatible)
+- **Usage in this project**: Town master (`mt_town_pref{code}.csv.zip`) and town representative coordinates (`mt_town_pos_pref{code}.csv.zip`) are joined locally to resolve street-address homonym areas (`homonym_touri_deferred`) and absorbed towns (`abr_absorbed_town_split`) via `src/jp_postal_polygons/spatial_abr.py`. Raw ZIPs are not redistributed in the repository.

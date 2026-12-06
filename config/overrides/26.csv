@@ -1,4 +1,8 @@
 municipality,key_code,source_name,postal_code,postal_town,reason,source_url,census_year
+26104,26104022023,生祥大文字町,6048043,東大文字町,生祥学区の「大文字町」東西分割のうち東側（東大文字町）に対応する小地域を3-tuple key_codeで確定(生祥大文字町↔東大文字町),https://www.city.kyoto.lg.jp/kyoiku/page/0000246308.html,2020
+26104,26104022024,生祥大文字町,6048054,西大文字町,生祥学区の「大文字町」東西分割のうち西側（西大文字町）に対応する小地域を3-tuple key_codeで確定(生祥大文字町↔西大文字町),https://www.city.kyoto.lg.jp/kyoiku/page/0000246308.html,2020
+26105,26105006018,一橋三十三間堂廻リ,6050941,三十三間堂廻り町,元学区接頭辞「一橋」・カタカナ「リ」→「り」および末尾「町」有無差(一橋三十三間堂廻リ↔三十三間堂廻り町),https://www.city.kyoto.lg.jp/kyoiku/page/0000246308.html,2020
+26108,26108019003,宕陰嵯峨樒原清水,6168474,嵯峨樒原清水町,元学区接頭辞「宕陰」および末尾「町」有無差(宕陰嵯峨樒原清水↔嵯峨樒原清水町),https://www.city.kyoto.lg.jp/kyoiku/page/0000246308.html,2020
 26109,26109002006,住吉京町八丁目横町,6128084,京町８丁目横町,元学区接頭辞「住吉」と漢数字「八」・全角算用数字「８」の複合差(住吉京町八丁目横町↔京町８丁目横町),https://www.city.kyoto.lg.jp/kyoiku/cmsfiles/contents/0000246/246308/11fusimi070401.pdf#page=3,2020
 26109,26109021024,稲荷深草ス丶ハキ町,6120015,深草ススハキ町,元学区接頭辞「稲荷」および踊り字「丶」↔「ス」表記揺れ(稲荷深草ス丶ハキ町↔深草ススハキ町),https://www.city.kyoto.lg.jp/kyoiku/cmsfiles/contents/0000246/246308/11fusimi070401.pdf#page=11,2020
 26109,26109022011,砂川深草秡川町,6120013,深草祓川町,元学区接頭辞「砂川」および異体字「秡」(U+79E1)↔「祓」(U+7953)表記揺れ(砂川深草秡川町↔深草祓川町),https://www.city.kyoto.lg.jp/kyoiku/cmsfiles/contents/0000246/246308/11fusimi070401.pdf#page=12,2020
