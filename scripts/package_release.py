@@ -637,10 +637,10 @@ def build_headers_file(version: str = DEFAULT_VERSION) -> str:
     csp = "; ".join(
         [
             "default-src 'self'",
-            "script-src 'self' 'unsafe-inline' https://unpkg.com",
+            "script-src 'self' 'unsafe-inline' https://unpkg.com https://static.cloudflareinsights.com",
             "style-src 'self' 'unsafe-inline' https://unpkg.com",
             "img-src 'self' data: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://unpkg.com",
-            "connect-src 'self'",
+            "connect-src 'self' https://cloudflareinsights.com",
             "font-src 'self'",
             "object-src 'none'",
             "base-uri 'self'",
