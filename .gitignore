@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+data/raw/
+data/override_sources/
+output/
+dist/
+documents/
+
+# Non-public internal development logs & historical records (local only)
+docs/history/
+docs/archive/
+docs/HANDOFF.md
+docs/release-prep-plan-v2026.12.md
+scripts/unmapped_audit_summary.json
+*.ipynb

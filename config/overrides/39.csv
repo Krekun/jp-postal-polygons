@@ -1,0 +1,4 @@
+municipality,key_code,source_name,postal_code,postal_town,reason,source_url,census_year
+39210,39210035003,勝間川,7871223,勝間（勝間川）,日本郵便「勝間（勝間川）」の括弧内小字とe-Stat「勝間川」の1対1対応,https://www.city.shimanto.lg.jp/soshiki/2/1333.html,2020
+39212,392120340,中組,7820044,土佐山田町（中組）,日本郵便「土佐山田町（中組）」とe-Stat「中組」の対応（香美市資料・19b一致、他大字混入なし）,https://www.city.kami.lg.jp/map/nonakajinja.html,2020
+39344,393440500,高原,7890173,大平（高原）,大豊町集落一覧で大平と区別される「高原」と日本郵便「大平（高原）」の1対1対応,https://www.town.otoyo.kochi.jp/download/?fid=9570&id=488&t=LD#page=2,2020

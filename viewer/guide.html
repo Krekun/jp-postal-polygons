@@ -1,0 +1,583 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>はじめての方へ（図解ガイド）| 日本の郵便番号エリア地図＆推計人口</title>
+  <meta name="description" content="日本郵便・国勢調査・国交省の位置データから推計した、全国47都道府県・108,732エリアの7桁郵便番号ポリゴン地図と推計人口データの図解ガイド（MIT / CC BY 4.0・非公式オープンデータ）。" />
+  <link rel="canonical" href="https://postal-data.kuretan-lab.com/" />
+  <meta property="og:site_name" content="jp-postal-polygons" />
+  <meta property="og:title" content="はじめての方へ（図解ガイド）| 日本の郵便番号エリア地図＆推計人口" />
+  <meta property="og:description" content="無料・オープンな全国47都道府県・108,732エリアの推定7桁郵便番号ポリゴン＆推計人口データ（2020年国勢調査×2026年12月郵便番号）。作り方・信頼度・注意点を図解で解説。" />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://postal-data.kuretan-lab.com/" />
+  <meta property="og:locale" content="ja_JP" />
+  <meta name="twitter:card" content="summary" />
+  <link rel="stylesheet" href="shared.css" />
+  <style>
+    /* guide.html page-only styles. Colors come from shared.css tokens. */
+    body { line-height: 1.7; }
+
+    .file-banner { display: none; border-radius: 0; border-left: 0; border-right: 0; border-top: 0; padding: 10px 20px; }
+
+    .hero { background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%); color: #ffffff; padding: 38px 20px 32px; }
+    .hero-inner { max-width: 1080px; margin: 0 auto; }
+    .hero-eyebrow {
+      display: inline-block; background: rgba(255,255,255,0.14); border: 1px solid rgba(255,255,255,0.28);
+      padding: 4px 12px; border-radius: var(--radius-pill); font-size: var(--fs-sm); font-weight: 700; margin-bottom: 12px;
+    }
+    .hero h1 { margin: 0 0 12px; font-size: clamp(22px, 3vw, 31px); line-height: 1.32; }
+    .hero p { margin: 0 0 14px; font-size: 15px; color: #dbeafe; max-width: 820px; }
+    .hero-meta-note { font-size: 13.5px !important; color: #bfdbfe !important; margin-bottom: 20px !important; }
+    .hero-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+    .hero .btn-ghost { background: rgba(255,255,255,0.1); color: #ffffff; border-color: rgba(255,255,255,0.35); }
+    .hero .btn-ghost:hover { background: rgba(255,255,255,0.2); border-color: #ffffff; }
+    .hero .btn-primary { border-color: #93c5fd; }
+
+    .why-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; margin-top: 14px; }
+    .why-box { background: var(--bg-subtle); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+    .why-box h3 { margin: 0 0 6px; font-size: 14.5px; font-weight: 800; }
+    .why-box p { margin: 0; font-size: var(--fs-md); color: var(--text-muted); }
+
+    .svg-flow-wrap { overflow-x: auto; padding: 10px 4px; background: var(--bg-subtle); border: 1px solid var(--border); border-radius: var(--radius-lg); margin-bottom: 16px; }
+
+    .rule-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-bottom: 16px; }
+    .rule-box { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; background: var(--bg-subtle); }
+    .rule-box h3 { margin: 0 0 4px; font-size: 14px; font-weight: 800; display: flex; align-items: center; gap: 8px; }
+    .rule-box p { margin: 0; font-size: 12.5px; color: var(--text-muted); }
+    .rule-box.is-deferred { background: var(--deferred-bg); border: 1px dashed var(--deferred-border); }
+
+    .method-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 14px; }
+    .method-card {
+      border: 1px solid var(--border); border-top: 4px solid var(--border-strong); border-radius: var(--radius-lg);
+      padding: 15px; background: #ffffff; display: flex; flex-direction: column; gap: 8px;
+    }
+    .method-card.m-exact { border-top-color: var(--map-method-exact); }
+    .method-card.m-norm { border-top-color: var(--map-method-norm); }
+    .method-card.m-split { border-top-color: var(--map-method-split); }
+    .method-card.m-other { border-top-color: var(--map-method-other); }
+    .method-card.m-deferred { border-top: 4px dashed var(--map-def-quarantine); }
+    .method-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .method-step { font-size: 15px; font-weight: 800; margin: 0; }
+    .method-svg { background: var(--bg-subtle); border: 1px solid var(--border); border-radius: var(--radius); padding: 6px; text-align: center; }
+    .method-desc { margin: 0; font-size: var(--fs-md); }
+    .method-ex {
+      font-size: var(--fs-sm); background: var(--bg-subtle); border-left: 3px solid var(--primary);
+      padding: 6px 10px; border-radius: 0 6px 6px 0; color: var(--text-muted);
+    }
+
+    .sub-title { margin: 20px 0 8px; font-size: 15px; font-weight: 800; }
+    .formula-box { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+    .formula-card { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; background: var(--bg-subtle); }
+    .formula-card strong { display: block; font-size: var(--fs-md); margin-bottom: 3px; }
+    .formula-card .big { font-size: 20px; font-weight: 800; color: var(--primary); }
+    .formula-card p { margin: 4px 0 0; font-size: var(--fs-sm); color: var(--text-muted); }
+
+    .gate-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+    .gate-item { background: var(--ok-bg); border: 1px solid var(--ok-border); border-radius: 9px; padding: 10px 12px; }
+    .gate-item strong { display: block; font-size: var(--fs-md); color: var(--ok); margin-bottom: 2px; }
+    .gate-item span { font-size: var(--fs-sm); color: var(--ok-text); }
+
+    .screen-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+    .screen-card {
+      display: block; text-decoration: none; color: inherit;
+      border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 16px; background: var(--bg-subtle);
+      transition: transform 0.12s, border-color 0.12s;
+    }
+    .screen-card:hover { transform: translateY(-2px); border-color: var(--primary); background: var(--primary-bg); }
+    .screen-card h3 { margin: 0 0 6px; font-size: 15px; color: var(--primary); }
+    .screen-card p { margin: 0; font-size: var(--fs-md); color: var(--text-muted); }
+
+    details.tech-details { background: #ffffff; border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 14px 18px; }
+    details.tech-details summary { cursor: pointer; font-weight: 800; font-size: 14.5px; color: var(--text); }
+    details.tech-details[open] summary { margin-bottom: 14px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-brand">
+      <span class="unofficial-tag">非公式・推定データ（CC BY 4.0 / Kuretan）</span>
+      <span class="topbar-title">jp-postal-polygons</span>
+    </div>
+    <nav class="nav-pills" aria-label="画面切替">
+      <a class="pill active" aria-current="page" href="guide.html">📖 はじめての方へ（図解）</a>
+      <a class="pill" href="release.html">🗺️ 全国地図（47都道府県）</a>
+      <a class="pill" href="unmapped.html">🔍 未解決データ一覧</a>
+      <a class="pill" href="index.html" data-local-only="true">🔬 詳細検証（東京・京都）</a>
+    </nav>
+    <div class="topbar-links" aria-label="外部リンク">
+      <a class="topbar-ext" href="https://github.com/Krekun/jp-postal-polygons" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a class="topbar-ext" href="https://github.com/Krekun/jp-postal-polygons/releases/tag/v2026.12" target="_blank" rel="noopener noreferrer">配布データ v2026.12</a>
+      <a class="topbar-ext" href="https://huggingface.co/datasets/Krekun/jp-postal-polygons" target="_blank" rel="noopener noreferrer">HF Datasets</a>
+    </div>
+  </header>
+
+  <div class="callout callout-warn file-banner" id="fileBanner">
+    <strong>ご案内：</strong> いまファイルを直接開いているため、「🗺️ 全国地図」「🔬 詳細検証」の地図データは読み込めません。地図を操作するには、ページ最下部の「技術メモ・起動方法」にある手順で開いてください。
+  </div>
+
+  <section class="hero">
+    <div class="hero-inner">
+      <div class="hero-eyebrow">はじめての方へ</div>
+      <h1>7桁郵便番号のエリア地図と推計人口を、誰でも無料で・中身まで確認できるように</h1>
+      <p>
+        公的オープンデータをもとに作成した、全国47都道府県・<span data-metric="areas_count">108,732</span>エリアの郵便番号地図です。
+      </p>
+      <p class="hero-meta-note">
+        <strong>2020年の国勢調査人口を、2026年12月版の郵便番号に合わせて推計した地図</strong>です。出店候補や配送担当エリアの大まかな比較に使えます（※個別住所への配達可否は配送事業者にご確認ください）。
+      </p>
+      <div class="hero-actions">
+        <a class="btn btn-lg btn-primary" href="release.html">🗺️ 全国地図をすぐ見る（47都道府県）</a>
+        <a class="btn btn-lg btn-ghost" href="unmapped.html">🔍 地図にできなかった場所を見る</a>
+        <a class="btn btn-lg btn-ghost" href="#download">📦 配布データ・コード</a>
+      </div>
+    </div>
+  </section>
+
+  <main class="container">
+    <!-- 1. なぜ作ったのか -->
+    <section class="section-card">
+      <span class="section-num">1 / なぜ作ったのか（データの民主化）</span>
+      <h2>高価で中身が見えなかった「7桁の郵便番号地図」を、オープンにする</h2>
+      <p class="lead">
+        郵便番号ごとのエリア地図は配達地域の設計や商圏分析に重要ですが、これまで無料で使える全国7桁の地図データはありませんでした。上5桁までの有志データはあっても<strong>同じ上5桁の中にある別々の配達地域を見分けられず</strong>、実務で必要な7桁の全国版は有償製品（たとえばゼンリン社の全国1PC版で約79.2万円など、全社利用では<strong>50万円〜100万円以上</strong>）が一般的でした。
+      </p>
+      <div class="why-grid">
+        <div class="why-box">
+          <h3>① 有償品でも完璧とは限らず、理由が見えない</h3>
+          <p>日本郵便や国勢調査など元の公的資料どうしで町名の書き方や区切り方が違うため、有償の地図でも判断が必要です。ただ、中身が非公開だと疑問点があっても<strong>提供元へ問い合わせないと理由が分かりません</strong>。</p>
+        </div>
+        <div class="why-box">
+          <h3>② AIで「人力の作業量」の壁を越えられた</h3>
+          <p>全国12万件以上の地名照合や例外処理をAI以前の時代に人手だけでこなすには莫大な労力がかかり、高価格になるのもやむを得ませんでした。今は<strong>AIを使って整理や検証の手間を大幅に減らせます</strong>。</p>
+        </div>
+        <div class="why-box">
+          <h3>③ コード全公開で「なぜこう分けたか」を追える</h3>
+          <p>このプロジェクトでは地図を無料で公開するとともに、<strong>どう判断したかをたどれるよう作成プログラムも公開</strong>しています。AIにコードを読ませれば理由を自分で確かめられる「データの民主化」を目指しています。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. 郵便番号の基礎と実務での見方 -->
+    <section class="section-card">
+      <span class="section-num">2 / 郵便番号の基礎と実務での見方</span>
+      <h2>郵便番号の性質と、実務で気をつけるポイント</h2>
+      <p class="lead">
+        郵便番号（7桁）は市町村などの行政境界ではなく、<strong>日本郵便が郵便物を速く正確に配達するために振っている指標</strong>です。7桁固定で扱いやすいため、EC・配送・顧客管理・商圏分析など民間企業でも広く利用されています。
+      </p>
+      <div class="why-grid">
+        <div class="why-box">
+          <h3>① 人や配達が多い場所ほど細かい</h3>
+          <p>地方では村全体で1つの番号しかない地域（例：長野県平谷村）がある一方、都市部は区画ごとに細かく分かれます。超高層ビルでは<strong>「1階ごと」</strong>に専用番号が付く場合もあり（平面の地図には描けないため対象外にしています）、大口事業所専用の番号もあります。</p>
+        </div>
+        <div class="why-box">
+          <h3>② 末尾「0000」などの予備番号と未配分人口</h3>
+          <p>市区町村の町名一覧に該当しない場所に使う番号があり、末尾が <code>0000</code> のものが多くあります（ほか「〇〇村一円」は村全体を指します）。多くは山林や無人地帯等ですが住民がいる地域もあるため、末尾だけを見て集計から外すと住民も除いてしまいます。<br/>なお<strong>未配分人口</strong>とは、国勢調査では数えられたものの、地図上でどの郵便番号の人口に含めるか決められなかった人数です。</p>
+        </div>
+        <div class="why-box">
+          <h3>③ 全国の傾向を見るときと、候補地を比べるとき</h3>
+          <p><strong>全国人口の <code>99.13%</code> を地図上の郵便番号に割り当てています。</strong>全国の大きな傾向を見るには塗られた区域の人口を目安にできます。一方、店舗や配送拠点の<strong>候補地をピンポイントで比べるときは、都市部でも候補地に点線や「一部範囲のみ対応」がないか確認</strong>してください（該当する場合、表示人口だけでは候補地全体の人数を捉えきれません）。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. 地図の作り方と色の見方 -->
+    <section class="section-card">
+      <span class="section-num">3 / 地図の作り方と色の見方</span>
+      <h2>どうやって地図にしているの？ 色と点線の意味</h2>
+      <p class="lead">
+        「似ている名前」の推測はせず、次の3つの公的データから決まったルールで地図と人口を作っています。
+      </p>
+
+      <div class="svg-flow-wrap">
+        <svg viewBox="0 0 920 210" width="100%" height="auto" style="min-width:680px;display:block;" role="img" aria-label="3つの公的データから郵便番号エリア地図を作る流れ">
+          <defs>
+            <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+            </marker>
+          </defs>
+          <rect x="10" y="14" width="225" height="54" rx="8" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.5"/>
+          <text x="22" y="36" font-size="12.5" font-weight="800" fill="#1e3a8a">① 日本郵便 郵便番号データ（2026.12）</text>
+          <text x="22" y="54" font-size="11" fill="#334155">郵便番号 ⇔ 町名・番地の文字リスト</text>
+
+          <rect x="10" y="78" width="225" height="54" rx="8" fill="#f0fdfa" stroke="#5eead4" stroke-width="1.5"/>
+          <text x="22" y="100" font-size="12.5" font-weight="800" fill="#115e59">② 総務省 国勢調査（2020年）</text>
+          <text x="22" y="118" font-size="11" fill="#334155">町・丁目ごとの境界の形 ＋ 人口/世帯</text>
+
+          <rect x="10" y="142" width="225" height="54" rx="8" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/>
+          <text x="22" y="164" font-size="12.5" font-weight="800" fill="#334155">③ 国土交通省 住所の位置データ</text>
+          <text x="22" y="182" font-size="11" fill="#334155">番地・小字の位置ポイント（分割用）</text>
+
+          <line x1="238" y1="41" x2="295" y2="95" stroke="#475569" stroke-width="2" marker-end="url(#arr)"/>
+          <line x1="238" y1="105" x2="295" y2="105" stroke="#475569" stroke-width="2" marker-end="url(#arr)"/>
+          <line x1="238" y1="169" x2="295" y2="115" stroke="#475569" stroke-width="2" marker-end="url(#arr)"/>
+
+          <rect x="302" y="28" width="235" height="154" rx="12" fill="#ffffff" stroke="#2563eb" stroke-width="2"/>
+          <text x="419" y="54" text-anchor="middle" font-size="13.5" font-weight="800" fill="#1d4ed8">決まったルールで照合・分割</text>
+          <text x="318" y="80" font-size="11.5" fill="#0f172a">• 名前や表記ゆれを1対1で照合</text>
+          <text x="318" y="100" font-size="11.5" fill="#0f172a">• 番地別は位置ポイントで境界を分割</text>
+          <text x="318" y="120" font-size="11.5" fill="#0f172a">• 決められない場所は無理に塗らず保留</text>
+          <text x="318" y="146" font-size="11" font-weight="700" fill="#15803d">✓ 自動品質チェック7項目に合格</text>
+          <text x="318" y="164" font-size="10.5" fill="#475569">作成プログラム公開済み</text>
+
+          <line x1="540" y1="105" x2="585" y2="105" stroke="#475569" stroke-width="2.2" marker-end="url(#arr)"/>
+
+          <rect x="593" y="20" width="315" height="82" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+          <text x="608" y="44" font-size="13" font-weight="800" fill="#1e40af" data-metric="svg_areas">地図にできた：108,732 郵便番号エリア</text>
+          <text x="608" y="64" font-size="11.5" fill="#1e293b" data-metric="svg_alloc">全国人口の 99.13%（約1億2,504万人）を割当</text>
+          <text x="608" y="84" font-size="11" fill="#475569">実線の塗りつぶしエリアとして出力</text>
+
+          <rect x="593" y="114" width="315" height="76" rx="10" fill="#f5f3ff" stroke="#7c3aed" stroke-width="2" stroke-dasharray="6 4"/>
+          <text x="608" y="138" font-size="13" font-weight="800" fill="#4c1d95" data-metric="svg_deferred">点線で保留：5,780 エリア（エラーではありません）</text>
+          <text x="608" y="157" font-size="11.5" fill="#4c1d95">町が未確定・通り名・ポイント不足のため保留</text>
+          <text x="608" y="175" font-size="11" fill="#4c1d95" data-metric="svg_unalloc">未配分人口（保留＋新設町等）: 約110万人</text>
+        </svg>
+      </div>
+
+      <div class="rule-grid">
+        <div class="rule-box">
+          <h3><span class="swatch swatch-four"></span> 実線の塗りつぶし ＝ 地図にできたエリア</h3>
+          <p>青・青緑・橙・灰の4色は作り方の違いです。どれも地図として利用できます。</p>
+        </div>
+        <div class="rule-box is-deferred">
+          <h3><span class="swatch swatch-def-quarantine"></span> 点線の枠 ＝ 割り当てを保留したエリア</h3>
+          <p>紫・茶・灰の点線は、別町の人口が混ざるのを防ぐため確定を見送った場所です。エラーではありません。</p>
+        </div>
+      </div>
+
+      <div class="method-grid">
+        <!-- ① exact -->
+        <article class="method-card m-exact">
+          <div class="method-head">
+            <h3 class="method-step"><span class="swatch swatch-method-exact" style="display:inline-block;vertical-align:-2px;"></span> ① 名前がそのまま一致（青）</h3>
+            <span class="badge badge-conf-high">場所・人口: 高</span>
+          </div>
+          <div class="method-svg">
+            <svg viewBox="0 0 260 95" width="100%" height="84" role="img" aria-label="町名がそのまま一致する例">
+              <rect x="8" y="20" width="96" height="54" rx="6" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+              <text x="56" y="43" text-anchor="middle" font-size="11" font-weight="700" fill="#1e3a8a">国勢調査の町地図</text>
+              <text x="56" y="60" text-anchor="middle" font-size="10.5" fill="#1e40af">丸の内1丁目</text>
+              <line x1="110" y1="47" x2="144" y2="47" stroke="#2563eb" stroke-width="2.2"/>
+              <polygon points="142,42 152,47 142,52" fill="#2563eb"/>
+              <rect x="156" y="20" width="96" height="54" rx="6" fill="#2563eb"/>
+              <text x="204" y="43" text-anchor="middle" font-size="11" font-weight="800" fill="#ffffff">〒100-0005</text>
+              <text x="204" y="60" text-anchor="middle" font-size="10.5" fill="#dbeafe">丸の内（1〜3丁目統合）</text>
+            </svg>
+          </div>
+          <p class="method-desc">町名・丁目が国勢調査の地図とそのまま一致する地域です。複数の丁目が同じ番号なら1つの形にまとめます。</p>
+        </article>
+
+        <!-- ② norm -->
+        <article class="method-card m-norm">
+          <div class="method-head">
+            <h3 class="method-step"><span class="swatch swatch-method-norm" style="display:inline-block;vertical-align:-2px;"></span> ② 表記をそろえて一致（青緑）</h3>
+            <span class="badge badge-conf-high">場所・人口: 高〜中</span>
+          </div>
+          <div class="method-svg">
+            <svg viewBox="0 0 260 95" width="100%" height="84" role="img" aria-label="表記の違いをルールでそろえる例">
+              <rect x="8" y="12" width="110" height="70" rx="6" fill="#f0fdfa" stroke="#0d9488" stroke-width="1.5"/>
+              <text x="63" y="31" text-anchor="middle" font-size="10" font-weight="700" fill="#115e59">表記をルールでそろえる</text>
+              <text x="63" y="49" text-anchor="middle" font-size="10" fill="#0f766e">有隣塩竃町 → 塩竈町</text>
+              <text x="63" y="67" text-anchor="middle" font-size="10" fill="#0f766e">大宮町五十河 → 五十河</text>
+              <line x1="122" y1="47" x2="146" y2="47" stroke="#0d9488" stroke-width="2.2"/>
+              <polygon points="144,42 154,47 144,52" fill="#0d9488"/>
+              <rect x="156" y="18" width="96" height="58" rx="6" fill="#0d9488"/>
+              <text x="204" y="42" text-anchor="middle" font-size="10.5" font-weight="800" fill="#ffffff">1対1で重複なし</text>
+              <text x="204" y="59" text-anchor="middle" font-size="10.5" fill="#ccfbf1">の時だけ確定</text>
+            </svg>
+          </div>
+          <p class="method-desc">旧字体や京都の旧学区名・合併前の旧町名の違いを、別の町と被らないときだけ自動でそろえます。調査済みの個別対応表もここに含まれます。</p>
+        </article>
+
+        <!-- ③ split -->
+        <article class="method-card m-split">
+          <div class="method-head">
+            <h3 class="method-step"><span class="swatch swatch-method-split" style="display:inline-block;vertical-align:-2px;"></span> ③ 番地の位置で推定分割（橙）</h3>
+            <span class="badge badge-conf-medium">場所・人口: 中（推定）</span>
+          </div>
+          <div class="method-svg">
+            <svg viewBox="0 0 260 95" width="100%" height="84" role="img" aria-label="番地の位置ポイントで町を2つの郵便番号に分ける例">
+              <rect x="12" y="14" width="96" height="66" rx="8" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
+              <text x="60" y="34" text-anchor="middle" font-size="10.5" font-weight="700" fill="#92400e">町全体の人口</text>
+              <text x="60" y="51" text-anchor="middle" font-size="10" fill="#78350f">番地で郵便番号が</text>
+              <text x="60" y="66" text-anchor="middle" font-size="10" fill="#78350f">2つに分かれる</text>
+              <line x1="114" y1="47" x2="140" y2="47" stroke="#d97706" stroke-width="2.2"/>
+              <polygon points="138,42 148,47 138,52" fill="#d97706"/>
+              <polygon points="154,14 206,14 196,80 154,80" fill="#93c5fd" stroke="#1e293b" stroke-width="1.2"/>
+              <polygon points="206,14 252,14 252,80 196,80" fill="#fcd34d" stroke="#1e293b" stroke-width="1.2"/>
+              <circle cx="174" cy="36" r="4" fill="#1d4ed8"/><circle cx="182" cy="58" r="4" fill="#1d4ed8"/>
+              <circle cx="222" cy="34" r="4" fill="#b45309"/><circle cx="232" cy="60" r="4" fill="#b45309"/>
+              <text x="177" y="75" text-anchor="middle" font-size="9.5" font-weight="800" fill="#1e3a8a">〒A (6割)</text>
+              <text x="228" y="75" text-anchor="middle" font-size="9.5" font-weight="800" fill="#78350f">〒B (4割)</text>
+            </svg>
+          </div>
+          <p class="method-desc">国勢調査で分かるのは<strong>町全体の境界と人口</strong>までで、郵便番号のほうが細かい（番地や小字ごとに分かれる）場合があります。その際は番地の位置を手がかりに境界を引き、たとえば町が1,000人で片方が面積の6割なら <code>600人</code> と見積もります（大きな公園や商業ビルがあれば実際の住民数とはずれます）。</p>
+        </article>
+
+        <!-- ④ safe remainder -->
+        <article class="method-card m-other">
+          <div class="method-head">
+            <h3 class="method-step"><span class="swatch swatch-method-other" style="display:inline-block;vertical-align:-2px;"></span> ④ 「その他」に含めた区域（灰）</h3>
+            <span class="badge badge-conf-low">境界: 目安</span>
+          </div>
+          <div class="method-svg">
+            <svg viewBox="0 0 260 95" width="100%" height="84" role="img" aria-label="他の町がすべて確定したときだけその他へ割り当てる例">
+              <rect x="12" y="16" width="110" height="62" rx="6" fill="#f1f5f9" stroke="#64748b" stroke-width="1.5"/>
+              <text x="67" y="38" text-anchor="middle" font-size="10.5" font-weight="700" fill="#334155">ほかの町はすべて</text>
+              <text x="67" y="54" text-anchor="middle" font-size="10.5" font-weight="700" fill="#15803d">特定できている ✓</text>
+              <text x="67" y="70" text-anchor="middle" font-size="9.5" fill="#475569">（皇居の周り・〇〇村一円）</text>
+              <line x1="126" y1="47" x2="152" y2="47" stroke="#64748b" stroke-width="2.2"/>
+              <polygon points="150,42 160,47 150,52" fill="#64748b"/>
+              <rect x="164" y="20" width="84" height="54" rx="6" fill="#64748b"/>
+              <text x="206" y="44" text-anchor="middle" font-size="10.5" font-weight="800" fill="#ffffff">「その他」</text>
+              <text x="206" y="61" text-anchor="middle" font-size="10" fill="#e2e8f0">に含めて確定</text>
+            </svg>
+          </div>
+          <p class="method-desc"><strong>灰色の塗りつぶし</strong>は、同じ市区町村のほかの町がすべて特定できたので、残った区域を「その他」（末尾 <code>0000</code> 等）や「〇〇村一円」に含めたエリアです。境界は目安です。</p>
+        </article>
+
+        <!-- ⑤ deferred -->
+        <article class="method-card m-deferred">
+          <div class="method-head">
+            <h3 class="method-step"><span class="swatch swatch-def-quarantine" style="display:inline-block;vertical-align:-2px;"></span> ⑤ 割り当てを保留（紫・茶・灰の点線）</h3>
+            <span class="badge badge-deferred">番号・人口とも未確定</span>
+          </div>
+          <div class="method-svg">
+            <svg viewBox="0 0 260 95" width="100%" height="84" role="img" aria-label="確定できない場所を点線で保留する例">
+              <rect x="12" y="16" width="104" height="62" rx="6" fill="#fffbeb" stroke="#d97706" stroke-width="1.5"/>
+              <text x="64" y="38" text-anchor="middle" font-size="10.5" font-weight="700" fill="#92400e">まだ特定できない</text>
+              <text x="64" y="54" text-anchor="middle" font-size="10.5" fill="#78350f">別の町が残っている</text>
+              <text x="64" y="70" text-anchor="middle" font-size="9.5" fill="#78350f">「その他」へ混ぜない</text>
+              <line x1="120" y1="47" x2="148" y2="47" stroke="#7c3aed" stroke-width="2.2"/>
+              <polygon points="146,42 156,47 146,52" fill="#7c3aed"/>
+              <rect x="160" y="16" width="88" height="62" rx="6" fill="#f5f3ff" stroke="#7c3aed" stroke-width="2" stroke-dasharray="6 4"/>
+              <text x="204" y="36" text-anchor="middle" font-size="10.5" font-weight="800" fill="#4c1d95">点線で保留</text>
+              <text x="204" y="52" text-anchor="middle" font-size="9.5" fill="#4c1d95">紫: 未特定町あり</text>
+              <text x="204" y="67" text-anchor="middle" font-size="9.5" fill="#334155">茶: 通り名 / 灰: 点不足</text>
+            </svg>
+          </div>
+          <p class="method-desc"><strong>紫の点線</strong>は、同じ市区町村にまだ特定できていない町が残っている状態です。残った区域を一律に「その他」にすると、その町の住民まで別の番号に数えてしまうため、割り当てを保留しました。<br/><strong>茶の点線</strong>は京都市中心部などの通り名住所、<strong>灰の点線</strong>は番地分割に必要な位置ポイントが見つからなかった場所です。</p>
+        </article>
+      </div>
+
+      <div class="callout callout-info" style="margin-top:16px;margin-bottom:0;">
+        <strong>全国地図の見方のコツ：</strong> ① 全国地図では<strong>「場所・境界の信頼度」と「人口推計の信頼度」</strong>を別々に切り替えられます（境界が正確でも、面積で人口を分けた場所や一部範囲のみ対応の場所は人口の確かさが下がるため）。<br/>
+        ② <strong>地図上の空白＝人口ゼロではありません。</strong> 海・川のほか、2020年より後にできた町や点線エリアが含まれるため、市区町村全体の総人口と比べるときは画面上の「未配分人口」も足してください。
+      </div>
+    </section>
+
+    <!-- 4. 使える用途・使えない用途 & CTA -->
+    <section class="section-card">
+      <span class="section-num">4 / 使える用途 ＆ 次に見る画面</span>
+      <h2>使い方のルールと、目的別の画面リンク</h2>
+      <p class="lead">本データは公的資料をもとに独自ルールで推計した <strong>非公式データ</strong> です。</p>
+      <div class="use-grid">
+        <div class="use-ok">
+          <h3>✅ 向いている使い方</h3>
+          <ul>
+            <li>郵便番号ごとの商圏分析・出店候補地の人口目安</li>
+            <li>BIツールやWebアプリでの都道府県・市区町村の地図表示</li>
+            <li>郵便番号と国勢調査人口を組み合わせた統計・機械学習</li>
+          </ul>
+        </div>
+        <div class="use-ng">
+          <h3>❌ 使ってはいけない用途</h3>
+          <ul>
+            <li>郵便物が届くかどうかの判定・物流の公式ルート判定</li>
+            <li>登記・測量・課税・契約・行政手続きなどの法的／公式な用途</li>
+            <li>1m単位の正確な境界が必要なナビゲーション</li>
+          </ul>
+        </div>
+      </div>
+
+      <h3 class="sub-title">目的別：次に見る画面</h3>
+      <div class="screen-grid">
+        <a class="screen-card" href="release.html">
+          <h3>🗺️ 全国地図（47都道府県）</h3>
+          <p>47都道府県のエリア・人口・作り方・場所/人口別の信頼度・点線（保留）を地図で確かめる。</p>
+        </a>
+        <a class="screen-card" href="unmapped.html">
+          <h3>🔍 未解決データ一覧</h3>
+          <p>地図にできなかった郵便番号を「今後対応予定」「元データの制約」「地図の対象外」で検索する。</p>
+        </a>
+        <a class="screen-card" href="index.html" data-local-only="true">
+          <h3>🔬 詳細検証（東京・京都）</h3>
+          <p>番地分割の境界線や国交省の位置ポイントを1点ずつ重ねて検証する。</p>
+        </a>
+      </div>
+    </section>
+
+    <!-- 配布データ・ソースコード取得 -->
+    <section class="section-card" id="download">
+      <span class="section-num">ダウンロード / ソースコード</span>
+      <h2>配布データ（GeoParquet / GeoJSON）と作成コードの入手</h2>
+      <p class="lead">
+        地図データ・人口テーブル（<strong>CC BY 4.0 / Kuretan</strong>）と作成プログラム（<strong>MIT License</strong>）はすべて公開しており、DuckDB や GIS ソフトでそのまま利用・再検証できます。
+      </p>
+      <div class="download-grid">
+        <div class="download-card">
+          <div>
+            <h3>📦 GitHub Releases（v2026.12・正本）</h3>
+            <p>GeoParquet・都道府県別 <code>.geojson.gz</code> ZIP・<code>views.sql</code>・SHA-256 チェックサム一式をまとめてダウンロードできます。</p>
+          </div>
+          <a class="btn btn-primary" href="https://github.com/Krekun/jp-postal-polygons/releases/tag/v2026.12" target="_blank" rel="noopener noreferrer">v2026.12 リリースを見る →</a>
+        </div>
+        <div class="download-card">
+          <div>
+            <h3>🤗 Hugging Face Datasets</h3>
+            <p>Parquet ファイル群を公開しています。DuckDB の <code>hf://</code> パスから直接 SQL クエリすることも可能です。</p>
+          </div>
+          <a class="btn btn-soft" href="https://huggingface.co/datasets/Krekun/jp-postal-polygons" target="_blank" rel="noopener noreferrer">Dataset ページを開く →</a>
+        </div>
+        <div class="download-card">
+          <div>
+            <h3>💻 GitHub リポジトリ（作成コード）</h3>
+            <p>マッチング・ボロノイ分割・品質ゲート・Docker 再現ビルドの全ソースコード（MIT）と解説ドキュメントを公開しています。</p>
+          </div>
+          <a class="btn" href="https://github.com/Krekun/jp-postal-polygons" target="_blank" rel="noopener noreferrer">Krekun/jp-postal-polygons →</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. 技術メモ・数値内訳・品質チェック・起動方法（折りたたみ） -->
+    <details class="tech-details">
+      <summary>技術メモ・くわしい数値内訳・自動品質チェック・ローカル起動方法</summary>
+
+      <h3 class="sub-title" style="margin-top:4px;">カバー率 3種類の計算式（郵便番号の件数ベース）</h3>
+      <div class="formula-box">
+        <div class="formula-card">
+          <strong>① 全体カバー率</strong>
+          <div class="big" data-metric="coverage_pct">89.95%</div>
+          <p><code data-metric="coverage_ratio">108,732 ÷ 120,882</code><br/>日本郵便の全郵便番号（ビルの階別番号含む）を分母にした割合。</p>
+        </div>
+        <div class="formula-card">
+          <strong>② 高層ビルを除いたカバー率</strong>
+          <div class="big" data-metric="non_building_coverage_pct">92.58%</div>
+          <p>平面地図に描けない高層ビルの階ごとの番号（3,437件）を分母から除いた割合。</p>
+        </div>
+        <div class="formula-card">
+          <strong>③ 平面で分けられる分に対する地図化率</strong>
+          <div class="big" data-metric="resolvable_coverage_pct">92.79%</div>
+          <p>さらに面で分けられない京都の通り名型なども分母から除いた指標（保留中の0000番等は分子に含めず分離済み）。</p>
+        </div>
+      </div>
+
+      <h3 class="sub-title">予備番号「0000」・点線保留の人口内訳（2020年国勢調査ベース `126,146,076人`）</h3>
+      <div class="callout callout-info" style="margin-bottom:0;font-size:13px;">
+        • <strong>地図の塗りつぶしエリア合計（割当済人口）：</strong> <span data-metric="alloc_pop_detail">約1億2,504万人（99.13%）</span><br/>
+        • <strong>うち灰色の安全な「その他」（計408エリア）：</strong> 約67.0万人（<code>0.53%</code>）— 内訳：末尾<code>0000</code>（157件）= 約26.8万人（<code>0.21%</code>、うち約1/3の50件が人口0人・中央値145人）／〇〇村一円（22町村）= 約6.2万人（<code>0.05%</code>）／その他枝番（229件）= 約34.0万人（<code>0.27%</code>）<br/>
+        • <strong>未配分人口（どの郵便番号にも割り当てていない人口）：</strong> <span data-metric="unalloc_pop_detail">約110.1万人（0.87%）</span> — うち紫点線（<span data-metric="quarantined_cnt">5,265</span>件）= 約103.0万人（<code>0.82%</code>）、茶点線（254件）・灰点線（261件）・2020年以降の新設町等 = 約7.1万人
+      </div>
+
+      <h3 class="sub-title">自動品質チェック（公開前に7項目すべて合格）</h3>
+      <div class="gate-list">
+        <div class="gate-item"><strong>✓ 1. 抜けている市区町村 0</strong><span>全国 1,892 市区町村をすべて収録（地図 1,890＋村全体を保留 2）</span></div>
+        <div class="gate-item"><strong>✓ 2. 壊れた図形 0</strong><span>自己交差など破損したエリアはゼロ</span></div>
+        <div class="gate-item"><strong>✓ 3. 同じ市区町村内の重なり 0</strong><span>同一市区町村内でエリア同士が重ならない（市区町村境（県境含む）の元データ重なり <span data-metric="cross_muni_overlaps">3,560</span>組は別記録）</span></div>
+        <div class="gate-item"><strong>✓ 4. 人口合計のズレ 0</strong><span>全国約22万区域で「割当済＋未配分」が国勢調査と完全一致</span></div>
+        <div class="gate-item"><strong>✓ 5. 飛び地の二重カウント 0</strong><span>複数区域に分かれた町の人口を二重計上していない</span></div>
+        <div class="gate-item"><strong>✓ 6. 「その他」への誤混入 0</strong><span>未解決の町の人口が予備番号に混ざっていない（0人）</span></div>
+        <div class="gate-item"><strong data-metric="gate_cov">✓ 7. 地図化率 92.79%</strong><span>公開基準（91.5%以上）をクリア</span></div>
+      </div>
+
+      <h3 class="sub-title">ライセンス・ローカル起動コマンド（開発・検証用）</h3>
+      <p style="font-size:13px;color:var(--text-muted);margin:0 0 8px;">
+        • プログラムコード：<strong>MIT License</strong> ／ 生成された地図・人口データ：<strong>CC BY 4.0（Kuretan）</strong><br/>
+        • 「一部範囲のみ対応」は、1つの郵便番号のうち一部丁目・番地のみ地図化できた箇所を指します（人口は過小値になるため人口信頼度「低」で表示）。<br/>
+        • ローカルで全画面を動かす場合は、リポジトリ直下で以下を実行して <code>http://127.0.0.1:8765/viewer/guide.html</code> を開いてください：
+      </p>
+      <pre style="margin:0;padding:10px 12px;background:#0f172a;color:#e2e8f0;border-radius:8px;font-size:12.5px;overflow-x:auto;">uv run python -m http.server 8765 --bind 127.0.0.1</pre>
+    </details>
+  </main>
+
+  <footer class="site-footer">
+    <div class="site-footer-inner">
+      <div class="footer-links">
+        <a href="https://github.com/Krekun/jp-postal-polygons" target="_blank" rel="noopener noreferrer">GitHub リポジトリ</a>
+        <a href="https://github.com/Krekun/jp-postal-polygons/releases/tag/v2026.12" target="_blank" rel="noopener noreferrer">GitHub Releases (v2026.12)</a>
+        <a href="https://huggingface.co/datasets/Krekun/jp-postal-polygons" target="_blank" rel="noopener noreferrer">Hugging Face Datasets</a>
+      </div>
+      <div class="footer-meta">
+        作成・著作権表示: <strong>Kuretan</strong> ｜ コード: <strong>MIT License</strong> ｜ 生成データ: <strong>CC BY 4.0</strong><br/>
+        本データは日本郵便・総務省 e-Stat・国土交通省の公表資料をもとに独自に加工・推計した<strong>非公式データ</strong>です。公式見解や法的境界を示すものではなく、配達可否判定・登記・測量等への使用や、国・府省等・日本郵便が作成したかのような態様での公表はできません。
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      const isPublicSite = Boolean(document.querySelector('meta[name="jp-postal-site-mode"][content="public"]')) ||
+        !["127.0.0.1", "localhost", ""].includes(location.hostname);
+      if (isPublicSite) {
+        document.documentElement.classList.add("is-public-mode");
+        document.querySelectorAll("[data-local-only]").forEach((el) => {
+          el.hidden = true;
+          el.style.display = "none";
+        });
+      }
+
+      if (location.protocol === "file:") {
+        document.getElementById("fileBanner").style.display = "block";
+        return;
+      }
+      fetch(isPublicSite ? "dist/v2026.12/metadata.json" : "../dist/v2026.12/metadata.json")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((meta) => {
+          if (!meta) return;
+          const counts = meta.counts || {};
+          const pop = meta.population || {};
+          const prefs = meta.prefecture_summary || [];
+          const fmtInt = (v) => Number(v || 0).toLocaleString("ja-JP");
+          const setM = (key, text) => {
+            document.querySelectorAll(`[data-metric="${key}"]`).forEach((el) => {
+              el.textContent = text;
+            });
+          };
+          const uniqueTotal = prefs.reduce((s, p) => s + Number(p.postal_unique_postcodes || 0), 0);
+          const areasCnt = Number(counts.areas_count || 0);
+          const defCnt = Number(counts.deferred_count || 0);
+          const gateCov = meta.quality_gate?.checks?.all_japan_resolvable_coverage?.actual;
+          const covPct = uniqueTotal ? ((areasCnt / uniqueTotal) * 100).toFixed(2) : null;
+          const srcPop = Number(pop.total_source_population || 0);
+          const allocPop = Number(pop.total_allocated_population || 0);
+          const unallocPop = Number(pop.total_unallocated_population || 0);
+          const allocMan = Math.round(allocPop / 10000);
+          const unallocMan = Math.round(unallocPop / 10000);
+
+          if (areasCnt) {
+            setM("areas_count", fmtInt(areasCnt));
+            setM("svg_areas", `地図にできた：${fmtInt(areasCnt)} 郵便番号エリア`);
+            if (uniqueTotal) setM("coverage_ratio", `${fmtInt(areasCnt)} ÷ ${fmtInt(uniqueTotal)}`);
+          }
+          if (defCnt) setM("svg_deferred", `点線で保留：${fmtInt(defCnt)} エリア（エラーではありません）`);
+          if (covPct) setM("coverage_pct", `${covPct}%`);
+          if (gateCov != null) {
+            setM("resolvable_coverage_pct", `${gateCov}%`);
+            setM("gate_cov", `✓ 7. 地図化率 ${gateCov}%`);
+          }
+          const fmtOkuMan = (man) => {
+            const oku = Math.floor(man / 10000);
+            const rem = man % 10000;
+            return oku ? `${oku}億${fmtInt(rem)}万` : `${fmtInt(man)}万`;
+          };
+          if (srcPop && allocPop) {
+            const allocPct = ((allocPop / srcPop) * 100).toFixed(2);
+            setM("svg_alloc", `全国人口の ${allocPct}%（約${fmtOkuMan(allocMan)}人）を割当`);
+            setM("alloc_pop_detail", `約${fmtOkuMan(allocMan)}人（${allocPct}%）`);
+          }
+          if (pop.quarantined_remainder_features != null) {
+            setM("quarantined_cnt", fmtInt(pop.quarantined_remainder_features));
+          }
+          if (meta.geometry?.cross_municipality_overlap_pair_count != null) {
+            setM("cross_muni_overlaps", fmtInt(meta.geometry.cross_municipality_overlap_pair_count));
+          }
+          if (unallocMan && srcPop) {
+            setM("svg_unalloc", `未配分人口（保留＋新設町等）: 約${fmtInt(unallocMan)}万人`);
+            setM("unalloc_pop_detail", `約${(unallocPop / 10000).toFixed(1)}万人（${((unallocPop / srcPop) * 100).toFixed(2)}%）`);
+          }
+        })
+        .catch(() => {});
+    })();
+  </script>
+</body>
+</html>

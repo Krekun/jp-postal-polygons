@@ -1,0 +1,640 @@
+"""Offline unit tests for release staging and Hugging Face dry-run validation."""
+
+from __future__ import annotations
+
+import gzip
+import hashlib
+import importlib.util
+import json
+import os
+import shutil
+import sys
+import zipfile
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load_script_module(name: str, rel_path: str) -> ModuleType:
+    script_path = REPO_ROOT / rel_path
+    spec = importlib.util.spec_from_file_location(name, script_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+package_release = _load_script_module("package_release", "scripts/package_release.py")
+publish_hf = _load_script_module("publish_hf", "scripts/publish_hf.py")
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _create_release_fixture(
+    tmp_path: Path,
+    *,
+    version: str = "v2026.12",
+    top_level_postal_version: str | None = None,
+) -> dict[str, Path]:
+    """Create a complete synthetic release input tree under *tmp_path*."""
+    data_dir = tmp_path / "data"
+    raw_dir = data_dir / "raw"
+    raw_dir.mkdir(parents=True)
+
+    postal_zip = raw_dir / "utf_ken_all.zip"
+    with zipfile.ZipFile(postal_zip, "w") as zf:
+        zf.writestr(
+            "utf_ken_all.csv",
+            '01101,"060  ","0600000","北海道","札幌市中央区","以下に掲載がない場合"\n',
+        )
+
+    postal_sha = _sha256_bytes(postal_zip.read_bytes())
+    manifest_path = data_dir / "manifest.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "postal": {
+                    "relative_path": "data/raw/utf_ken_all.zip",
+                    "sha256": postal_sha,
+                    "type": "japanpost_utf_ken_all",
+                }
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    dist_dir = tmp_path / "dist" / version
+    (dist_dir / "geojson").mkdir(parents=True)
+    (dist_dir / "deferred_geojson").mkdir(parents=True)
+
+    metadata: dict[str, Any] = {
+        "dataset_version": version,
+        "git_commit": "0123456789abcdef0123456789abcdef01234567",
+        "counts": {
+            "areas_count": 108732,
+            "partial_area_count": 1146,
+            "deferred_count": 5780,
+            "postcode_candidates_count": 15786,
+            "crosswalk_count": 231931,
+            "census_crosswalk_count": 224184,
+        },
+        "population": {
+            "total_allocated_population": 125044686.0533,
+            "total_allocated_households": 55372980.0654,
+            "total_source_population": 126146076.0,
+            "total_unallocated_population": 1101389.9467,
+        },
+        "geometry": {
+            "cross_municipality_overlap_pair_count": 3560,
+            "same_municipality_overlap_pair_count": 0,
+        },
+        "prefecture_summary": [
+            {"pref_code": f"{i:02d}", "municipality_count": 40, "area_km2": 7617.56}
+            for i in range(1, 48)
+        ],
+        "quality_gate": {
+            "passed": True,
+            "zero_primary_area_municipalities": ["03485", "19442"],
+            "checks": {
+                "missing_municipalities_zero": {"actual": 0, "passed": True, "threshold": "== 0"},
+                "invalid_features_zero": {"actual": 0, "passed": True, "threshold": "== 0"},
+                "same_muni_overlap_zero": {"actual": 0, "passed": True, "threshold": "== 0"},
+                "conservation_violations_zero": {
+                    "actual": 0,
+                    "passed": True,
+                    "threshold": "== 0",
+                },
+                "kigo_e_anomalies_zero": {"actual": 0, "passed": True, "threshold": "== 0"},
+                "remainder_leaked_zero": {
+                    "actual": {"features": 0, "population": 0.0},
+                    "passed": True,
+                    "threshold": "== 0",
+                },
+                "all_japan_resolvable_coverage": {
+                    "actual": 92.79,
+                    "passed": True,
+                    "threshold": ">= 91.5%",
+                },
+            },
+        },
+        "sources": {
+            "estat_year": 2020,
+            "postal_version": "2026.12",
+        },
+    }
+    if top_level_postal_version is not None:
+        metadata["postal_version"] = top_level_postal_version
+        del metadata["sources"]["postal_version"]
+
+    (dist_dir / "metadata.json").write_text(
+        json.dumps(metadata, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+        newline="\n",
+    )
+    (dist_dir / "accuracy_report.md").write_text(
+        "\n".join(
+            [
+                "# 精度レポート",
+                "- `postal_coverage_pct`: **89.95**",
+                "- `postal_non_building_coverage_pct`: **92.58**",
+                "- `postal_resolvable_coverage_pct`: **92.79**",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+        newline="\n",
+    )
+    (dist_dir / "views.sql").write_text(
+        "\n".join(
+            [
+                "-- local views",
+                "CREATE OR REPLACE VIEW v_postal_areas AS",
+                "SELECT * FROM read_parquet('japan_postal_areas.parquet');",
+                "CREATE OR REPLACE VIEW v_tier_summary AS",
+                "SELECT * FROM read_parquet('crosswalk.parquet');",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    for parquet_name in package_release.PARQUET_FILES:
+        (dist_dir / parquet_name).write_bytes(f"PAR1-{parquet_name}".encode())
+
+    for i in range(1, 48):
+        code = f"{i:02d}"
+        gz_payload = gzip.compress(
+            json.dumps({"type": "FeatureCollection", "pref": code}).encode("utf-8"),
+            mtime=0,
+        )
+        (dist_dir / "geojson" / f"{code}.geojson.gz").write_bytes(gz_payload)
+        def_payload = gzip.compress(
+            json.dumps({"type": "FeatureCollection", "deferred": code}).encode("utf-8"),
+            mtime=0,
+        )
+        (dist_dir / "deferred_geojson" / f"{code}.geojson.gz").write_bytes(def_payload)
+
+    # Stray files that MUST NEVER be packaged
+    (dist_dir / "dbeaver_views.duckdb").write_bytes(b"stray-duckdb-file")
+    (dist_dir / "notes.txt").write_text("stray note", encoding="utf-8")
+    (dist_dir / "geojson" / "99_stray.geojson.gz").write_bytes(b"stray-gz")
+
+    checksum_rel_files = sorted(
+        [
+            *package_release.PARQUET_FILES,
+            *package_release.DOC_FILES,
+            *(f"geojson/{i:02d}.geojson.gz" for i in range(1, 48)),
+            *(f"deferred_geojson/{i:02d}.geojson.gz" for i in range(1, 48)),
+        ]
+    )
+    checksum_lines = [
+        f"{_sha256_bytes((dist_dir / rel).read_bytes())}  {rel}\n" for rel in checksum_rel_files
+    ]
+    (dist_dir / "checksums.sha256").write_text(
+        "".join(checksum_lines), encoding="utf-8", newline="\n"
+    )
+
+    viewer_dir = tmp_path / "viewer"
+    viewer_dir.mkdir(parents=True)
+    (viewer_dir / "guide.html").write_text(
+        "\n".join(
+            [
+                "<!DOCTYPE html>",
+                '<html lang="ja">',
+                "<head>",
+                '  <meta charset="UTF-8" />',
+                '  <link rel="canonical" href="https://postal-data.kuretan-lab.com/guide.html" />',
+                "  <title>Guide</title>",
+                "</head>",
+                "<body>",
+                '  <a href="index.html" data-local-only="true">Local Debug</a>',
+                '  <script>const p = !!document.querySelector(\'meta[name="jp-postal-site-mode"][content="public"]\');</script>',
+                "</body>",
+                "</html>",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+        newline="\n",
+    )
+    for page_name in ("release.html", "unmapped.html"):
+        (viewer_dir / page_name).write_text(
+            "\n".join(
+                [
+                    "<!DOCTYPE html>",
+                    '<html lang="ja">',
+                    "<head>",
+                    '  <meta charset="UTF-8" />',
+                    f"  <title>{page_name}</title>",
+                    "</head>",
+                    "<body>ok"
+                    '<script>const p = !!document.querySelector(\'meta[name="jp-postal-site-mode"][content="public"]\');</script>'
+                    "</body>",
+                    "</html>",
+                    "",
+                ]
+            ),
+            encoding="utf-8",
+            newline="\n",
+        )
+    (viewer_dir / "shared.css").write_text("body { margin: 0; }\n", encoding="utf-8")
+    (viewer_dir / "unmapped_data.js").write_text("window.UNMAPPED = [];\n", encoding="utf-8")
+    # Local-only files that must NEVER be copied to site/
+    (viewer_dir / "index.html").write_text("<html>local only</html>\n", encoding="utf-8")
+    (viewer_dir / "output").mkdir()
+    (viewer_dir / "output" / "local.json").write_text("{}\n", encoding="utf-8")
+
+    license_data = tmp_path / "LICENSE-DATA"
+    license_data.write_text(
+        "\n".join(
+            [
+                "Copyright (c) 2026 Kuretan",
+                "CC BY 4.0",
+                "Code: [LICENSE](LICENSE)",
+                "Notices: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)",
+                "Sources: [docs/SOURCES.md](docs/SOURCES.md)",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    return {
+        "dist_dir": dist_dir,
+        "manifest": manifest_path,
+        "postal_zip": postal_zip,
+        "viewer_dir": viewer_dir,
+        "license_data": license_data,
+        "out_dir": tmp_path / "staging" / version,
+    }
+
+
+def _verify_sha256_manifest(base_dir: Path, manifest_path: Path) -> list[str]:
+    text = manifest_path.read_text(encoding="utf-8")
+    assert "\r" not in text
+    checked: list[str] = []
+    for line in text.splitlines():
+        expected_hash, rel_path = line.split("  ", 1)
+        actual_hash = _sha256_bytes((base_dir / rel_path).read_bytes())
+        assert actual_hash == expected_hash, f"Checksum mismatch for {rel_path}"
+        checked.append(rel_path)
+    return checked
+
+
+def test_package_release_github_assets_and_checksums(tmp_path: Path) -> None:
+    fx = _create_release_fixture(tmp_path)
+    outputs = package_release.package_release(
+        version="v2026.12",
+        dist_dir=fx["dist_dir"],
+        manifest_path=fx["manifest"],
+        postal_zip=fx["postal_zip"],
+        viewer_dir=fx["viewer_dir"],
+        out_dir=fx["out_dir"],
+        license_data_path=fx["license_data"],
+    )
+    github_dir = outputs["github_dir"]
+
+    expected_names = {
+        *package_release.PARQUET_FILES,
+        "metadata.json",
+        "accuracy_report.md",
+        "views.sql",
+        "manifest_v2026.12.json",
+        "utf_ken_all_2026.12.zip",
+        "geojson_v2026.12.zip",
+        "deferred_geojson_v2026.12.zip",
+        "dist_checksums.sha256",
+        "release_checksums.sha256",
+    }
+    actual_names = {p.name for p in github_dir.iterdir()}
+    assert actual_names == expected_names
+    assert not (github_dir / "dbeaver_views.duckdb").exists()
+    assert not (github_dir / "notes.txt").exists()
+
+    checked = _verify_sha256_manifest(github_dir, github_dir / "release_checksums.sha256")
+    assert checked == sorted(expected_names - {"release_checksums.sha256"})
+
+    # Expand both ZIPs into a temp dir and verify all 103 dist_checksums.sha256 entries
+    verify_dir = tmp_path / "verify_expand"
+    shutil.copytree(github_dir, verify_dir)
+    with zipfile.ZipFile(verify_dir / "geojson_v2026.12.zip") as zf:
+        zf.extractall(verify_dir)
+    with zipfile.ZipFile(verify_dir / "deferred_geojson_v2026.12.zip") as zf:
+        zf.extractall(verify_dir)
+    dist_checked = _verify_sha256_manifest(verify_dir, verify_dir / "dist_checksums.sha256")
+    assert len(dist_checked) == 103
+
+
+def test_zip_stored_determinism_across_runs(tmp_path: Path) -> None:
+    fx = _create_release_fixture(tmp_path)
+    out1 = tmp_path / "run1"
+    out2 = tmp_path / "run2"
+
+    res1 = package_release.package_release(
+        version="v2026.12",
+        dist_dir=fx["dist_dir"],
+        manifest_path=fx["manifest"],
+        postal_zip=fx["postal_zip"],
+        viewer_dir=fx["viewer_dir"],
+        out_dir=out1,
+        license_data_path=fx["license_data"],
+    )
+
+    # Mutate mtimes of source geojson files before second run
+    for gz in (fx["dist_dir"] / "geojson").glob("*.geojson.gz"):
+        os.utime(gz, (1_700_000_000, 1_700_000_000))
+
+    res2 = package_release.package_release(
+        version="v2026.12",
+        dist_dir=fx["dist_dir"],
+        manifest_path=fx["manifest"],
+        postal_zip=fx["postal_zip"],
+        viewer_dir=fx["viewer_dir"],
+        out_dir=out2,
+        license_data_path=fx["license_data"],
+    )
+
+    for zip_name in ("geojson_v2026.12.zip", "deferred_geojson_v2026.12.zip"):
+        z1 = (res1["github_dir"] / zip_name).read_bytes()
+        z2 = (res2["github_dir"] / zip_name).read_bytes()
+        assert z1 == z2, f"{zip_name} must be byte-for-byte deterministic"
+
+        with zipfile.ZipFile(res1["github_dir"] / zip_name) as zf:
+            infos = zf.infolist()
+            assert len(infos) == 47
+            names = [info.filename for info in infos]
+            assert names == sorted(names)
+            for info in infos:
+                assert info.compress_type == zipfile.ZIP_STORED
+                assert info.date_time == (2026, 12, 1, 0, 0, 0)
+                assert info.external_attr == (0o100644 << 16)
+                assert "99_stray" not in info.filename
+
+
+def test_postal_zip_sha256_mismatch_raises(tmp_path: Path) -> None:
+    fx = _create_release_fixture(tmp_path)
+    fx["postal_zip"].write_bytes(b"corrupted-zip-bytes")
+
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        package_release.package_release(
+            version="v2026.12",
+            dist_dir=fx["dist_dir"],
+            manifest_path=fx["manifest"],
+            postal_zip=fx["postal_zip"],
+            viewer_dir=fx["viewer_dir"],
+            out_dir=fx["out_dir"],
+            license_data_path=fx["license_data"],
+        )
+
+
+def test_top_level_postal_version_in_metadata(tmp_path: Path) -> None:
+    fx = _create_release_fixture(tmp_path, top_level_postal_version="2026.11")
+    outputs = package_release.package_release(
+        version="v2026.12",
+        dist_dir=fx["dist_dir"],
+        manifest_path=fx["manifest"],
+        postal_zip=fx["postal_zip"],
+        viewer_dir=fx["viewer_dir"],
+        out_dir=fx["out_dir"],
+        license_data_path=fx["license_data"],
+    )
+    assert (outputs["github_dir"] / "utf_ken_all_2026.11.zip").is_file()
+
+
+def test_huggingface_staging_and_fallback_license(tmp_path: Path) -> None:
+    fx = _create_release_fixture(tmp_path)
+    missing_license = tmp_path / "NONEXISTENT-LICENSE-DATA"
+
+    outputs = package_release.package_release(
+        version="v2026.12",
+        dist_dir=fx["dist_dir"],
+        manifest_path=fx["manifest"],
+        postal_zip=fx["postal_zip"],
+        viewer_dir=fx["viewer_dir"],
+        out_dir=fx["out_dir"],
+        license_data_path=missing_license,
+    )
+    hf_dir = outputs["huggingface_dir"]
+
+    for parquet_name in package_release.PARQUET_FILES:
+        assert (hf_dir / parquet_name).is_file()
+    assert not (hf_dir / "dbeaver_views.duckdb").exists()
+
+    license_text = (hf_dir / "LICENSE-DATA").read_text(encoding="utf-8")
+    assert "CC BY 4.0" in license_text
+    assert "Kuretan" in license_text
+    assert "20.0a" in license_text
+    assert "19.0b" in license_text
+
+    views_hf = (hf_dir / "views_hf.sql").read_text(encoding="utf-8")
+    assert "LOAD spatial; LOAD httpfs;" in views_hf
+    assert (
+        "read_parquet('hf://datasets/Krekun/jp-postal-polygons@v2026.12/japan_postal_areas.parquet')"
+        in views_hf
+    )
+    assert (
+        "read_parquet('hf://datasets/Krekun/jp-postal-polygons@v2026.12/crosswalk.parquet')"
+        in views_hf
+    )
+    assert "read_parquet('japan_postal_areas.parquet')" not in views_hf
+
+    readme = (hf_dir / "README.md").read_text(encoding="utf-8")
+    fm = publish_hf.parse_dataset_card_frontmatter(readme)
+    assert fm["license"] == "cc-by-4.0"
+    assert fm["language"] == ["ja"]
+    assert fm["tags"] == ["geoparquet", "geospatial", "postal-codes", "japan", "census"]
+    assert len(fm["configs"]) == 6
+    assert [c["config_name"] for c in fm["configs"]] == [
+        p.removesuffix(".parquet") for p in package_release.PARQUET_FILES
+    ]
+    for cfg, parquet_name in zip(fm["configs"], package_release.PARQUET_FILES, strict=True):
+        assert cfg["data_files"][0]["path"] == parquet_name
+
+    assert "108,732" in readme
+    assert "125,044,686.1" in readme
+    assert "Kuretan" in readme
+    assert "CC BY 4.0" in readme
+    assert "20.0a" in readme
+    assert "19.0b" in readme
+    assert "非公式データ" in readme
+    assert "公共測量" in readme
+    assert "日本郵便株式会社が作成したかのような態様で公表" in readme
+
+
+def test_huggingface_license_data_rewrites_relative_links(tmp_path: Path) -> None:
+    fx = _create_release_fixture(tmp_path)
+    outputs = package_release.package_release(
+        version="v2026.12",
+        dist_dir=fx["dist_dir"],
+        manifest_path=fx["manifest"],
+        postal_zip=fx["postal_zip"],
+        viewer_dir=fx["viewer_dir"],
+        out_dir=fx["out_dir"],
+        license_data_path=fx["license_data"],
+    )
+    hf_license = (outputs["huggingface_dir"] / "LICENSE-DATA").read_text(encoding="utf-8")
+    base = "https://github.com/Krekun/jp-postal-polygons/blob/v2026.12"
+    assert f"]({base}/LICENSE)" in hf_license
+    assert f"]({base}/THIRD_PARTY_NOTICES.md)" in hf_license
+    assert f"]({base}/docs/SOURCES.md)" in hf_license
+    assert "](LICENSE)" not in hf_license
+    assert "](THIRD_PARTY_NOTICES.md)" not in hf_license
+    assert "](docs/SOURCES.md)" not in hf_license
+
+
+def test_site_staging_public_meta_canonical_and_exclusions(tmp_path: Path) -> None:
+    fx = _create_release_fixture(tmp_path)
+    outputs = package_release.package_release(
+        version="v2026.12",
+        dist_dir=fx["dist_dir"],
+        manifest_path=fx["manifest"],
+        postal_zip=fx["postal_zip"],
+        viewer_dir=fx["viewer_dir"],
+        out_dir=fx["out_dir"],
+        site_url="https://postal-data.kuretan-lab.com/",
+        license_data_path=fx["license_data"],
+    )
+    site_dir = outputs["site_dir"]
+
+    meta_tag = '<meta name="jp-postal-site-mode" content="public">'
+    index_html = (site_dir / "index.html").read_text(encoding="utf-8")
+    guide_html = (site_dir / "guide.html").read_text(encoding="utf-8")
+    release_html = (site_dir / "release.html").read_text(encoding="utf-8")
+    unmapped_html = (site_dir / "unmapped.html").read_text(encoding="utf-8")
+
+    for content in (index_html, guide_html, release_html, unmapped_html):
+        assert content.count(meta_tag) == 1
+
+    # Verify idempotency if inject_public_site_meta is called again
+    assert package_release.inject_public_site_meta(index_html).count(meta_tag) == 1
+
+    assert '<link rel="canonical" href="https://postal-data.kuretan-lab.com/" />' in index_html
+    assert (
+        '<link rel="canonical" href="https://postal-data.kuretan-lab.com/guide.html" />'
+        in guide_html
+    )
+    assert "local only" not in index_html
+    assert not (site_dir / "output").exists()
+    assert not (site_dir / "dist" / "v2026.12" / "japan_postal_areas.parquet").exists()
+    assert not (site_dir / "dist" / "v2026.12" / "dbeaver_views.duckdb").exists()
+
+    assert (site_dir / "shared.css").is_file()
+    assert (site_dir / "unmapped_data.js").is_file()
+    assert (site_dir / "dist" / "v2026.12" / "metadata.json").is_file()
+    assert (site_dir / "dist" / "v2026.12" / "geojson" / "01.geojson.gz").is_file()
+    assert (site_dir / "dist" / "v2026.12" / "deferred_geojson" / "47.geojson.gz").is_file()
+    assert not (site_dir / "dist" / "v2026.12" / "geojson" / "99_stray.geojson.gz").exists()
+
+    not_found = (site_dir / "404.html").read_text(encoding="utf-8")
+    assert 'href="/"' in not_found
+    assert 'href="/release.html"' in not_found
+    assert 'href="/unmapped.html"' in not_found
+
+    headers = (site_dir / "_headers").read_text(encoding="utf-8")
+    assert "/dist/*" in headers
+    assert "Cache-Control: public, max-age=31536000, immutable" in headers
+    assert "/unmapped_data.js" in headers
+    assert "X-Content-Type-Options: nosniff" in headers
+    assert "Referrer-Policy: strict-origin-when-cross-origin" in headers
+
+
+def test_release_notes_contains_metrics_and_policies(tmp_path: Path) -> None:
+    fx = _create_release_fixture(tmp_path)
+    outputs = package_release.package_release(
+        version="v2026.12",
+        dist_dir=fx["dist_dir"],
+        manifest_path=fx["manifest"],
+        postal_zip=fx["postal_zip"],
+        viewer_dir=fx["viewer_dir"],
+        out_dir=fx["out_dir"],
+        license_data_path=fx["license_data"],
+    )
+    notes = outputs["release_notes"].read_text(encoding="utf-8")
+    assert "7/7 PASS" in notes
+    assert "108,732" in notes
+    assert "92.79%" in notes
+    assert "https://postal-data.kuretan-lab.com/" in notes
+    assert "LOAD spatial;" in notes
+    assert "LOAD httpfs;" in notes
+    assert "sha256sum -c release_checksums.sha256" in notes
+    assert "sha256sum -c dist_checksums.sha256" in notes
+    assert "Kuretan" in notes
+    assert "CC BY 4.0" in notes
+    assert "20.0a" in notes
+    assert "19.0b" in notes
+    assert "utf_ken_all_2026.12.zip" in notes
+    assert "data/raw/utf_ken_all.zip" in notes
+    assert "jp-postal fetch --region all_japan --include-oaza" in notes
+    assert "日本郵便株式会社が作成したかのような態様で公表" in notes
+
+
+def test_publish_hf_dry_run_pass_and_failures(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fx = _create_release_fixture(tmp_path)
+    outputs = package_release.package_release(
+        version="v2026.12",
+        dist_dir=fx["dist_dir"],
+        manifest_path=fx["manifest"],
+        postal_zip=fx["postal_zip"],
+        viewer_dir=fx["viewer_dir"],
+        out_dir=fx["out_dir"],
+        license_data_path=fx["license_data"],
+    )
+    hf_dir = outputs["huggingface_dir"]
+
+    # Ensure --dry-run succeeds even if huggingface_hub cannot be imported
+    monkeypatch.setitem(sys.modules, "huggingface_hub", None)
+    rc = publish_hf.main(
+        [
+            "--staging-dir",
+            str(hf_dir),
+            "--repo",
+            "Krekun/jp-postal-polygons",
+            "--tag",
+            "v2026.12",
+        ]
+    )
+    assert rc == 0
+    captured = capsys.readouterr()
+    assert "[DRY-RUN]" in captured.out
+    assert "Krekun/jp-postal-polygons" in captured.out
+    assert "japan_postal_areas.parquet" in captured.out
+
+    # Explicit --dry-run also passes
+    assert publish_hf.main(["--staging-dir", str(hf_dir), "--tag", "v2026.12", "--dry-run"]) == 0
+
+    # Missing required Parquet file fails
+    (hf_dir / "crosswalk.parquet").unlink()
+    assert publish_hf.main(["--staging-dir", str(hf_dir)]) == 1
+    (hf_dir / "crosswalk.parquet").write_bytes(b"restored")
+
+    # data_files path pointing to missing file fails
+    bad_readme = (
+        (hf_dir / "README.md")
+        .read_text(encoding="utf-8")
+        .replace(
+            "path: postcode_candidates.parquet",
+            "path: missing_table.parquet",
+        )
+    )
+    (hf_dir / "README.md").write_text(bad_readme, encoding="utf-8")
+    with pytest.raises(FileNotFoundError, match="missing_table.parquet"):
+        publish_hf.validate_staging_dir(hf_dir)
+    assert publish_hf.main(["--staging-dir", str(hf_dir)]) == 1
+
+    # Contradictory flags fail argparse cleanly
+    with pytest.raises(SystemExit) as exc_info:
+        publish_hf.main(["--dry-run", "--execute"])
+    assert exc_info.value.code == 2

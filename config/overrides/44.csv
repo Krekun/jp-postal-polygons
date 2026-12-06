@@ -1,0 +1,10 @@
+municipality,key_code,source_name,postal_code,postal_town,reason,source_url,census_year
+44201,442010930,萩原緑町,8700921,萩原,萩原緑町は日本郵便上「萩原」870-0921に含まれる,https://www.city.oita.oita.jp/o081/kenko/fukushi/documents/houkatutanntoukenniiitirann.pdf,2020
+44201,44201197005,大字寒田スカイタウン寒田,8701123,寒田,団地名付与(大字寒田の住宅団地→寒田870-1123),https://www.city.oita.oita.jp/o081/kenko/fukushi/documents/houkatutanntoukenniiitirann.pdf,2020
+44201,44201279000,大字関,8792201,佐賀関,旧北海部郡佐賀関町大字関→大分市佐賀関879-2201,https://www.city.oita.oita.jp/o150/kurashi/gomi/2026karenda/documents/r8sa.pdf,2020
+44201,44201279002,大字関古宮,8792201,佐賀関,旧佐賀関町大字関の小字古宮→佐賀関879-2201,https://www.city.oita.oita.jp/o150/kurashi/gomi/2026karenda/documents/r8sa.pdf,2020
+44201,44201279003,大字関福水,8792201,佐賀関,旧佐賀関町大字関の小字福水→佐賀関879-2201,https://www.city.oita.oita.jp/o150/kurashi/gomi/2026karenda/documents/r8sa.pdf,2020
+44201,44201279004,大字関小黒,8792201,佐賀関,旧佐賀関町大字関の小字小黒→佐賀関879-2201,https://www.city.oita.oita.jp/o150/kurashi/gomi/2026karenda/documents/r8sa.pdf,2020
+44201,44201279005,大字関大黒,8792201,佐賀関,旧佐賀関町大字関の小字大黒→佐賀関879-2201,https://www.city.oita.oita.jp/o150/kurashi/gomi/2026karenda/documents/r8sa.pdf,2020
+44205,442051270,大字宮野浦,8761403,米水津宮野浦,旧南海部郡米水津村大字宮野浦(e-Statは旧村接頭辞「米水津」なし),https://www.city.saiki.oita.jp/kiji0034775/3_4775_9032_up_6pzs32rm.pdf#page=10,2020
+44214,442140750,安岐向陽台,8730232,安岐町向陽台,合併時表記差(e-Stat「安岐向陽台」↔日本郵便「安岐町向陽台」),https://www.city.kunisaki.oita.jp/soshiki/zaisei/kouyoudaityuuoukouenn.html,2020

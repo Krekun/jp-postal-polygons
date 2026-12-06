@@ -1,0 +1,12 @@
+{
+  "estat_year": 2020,
+  "estat_survey_id": "A002005212020",
+  "estat_raw_subdir": "estat_2020",
+  "estat_manifest_key": "estat_2020",
+  "mlit_isj_version": "20.0a",
+  "mlit_isj_raw_subdir": "mlit_isj",
+  "mlit_oaza_isj_version": "19.0b",
+  "mlit_oaza_isj_raw_subdir": "mlit_oaza_isj",
+  "release_schema_version": "1.0.0",
+  "algorithm_version": "1.0.0"
+}

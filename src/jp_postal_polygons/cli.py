@@ -1,0 +1,788 @@
+"""Command-line interface for jp-postal-polygons."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import tempfile
+from collections import defaultdict
+from collections.abc import Sequence
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from shapely.geometry import shape
+from shapely.geometry.base import BaseGeometry
+
+from jp_postal_polygons import ingest
+from jp_postal_polygons.analytics_db import rebuild_analytics_db
+from jp_postal_polygons.config import (
+    OUTPUT_ROOT,
+    RAW_DIR,
+    REGIONS_INDEX_PATH,
+    ROOT_DIR,
+    RegionSpec,
+    SourcesConfig,
+    load_regions,
+    load_sources_config,
+    output_dir_for_region,
+    override_paths_for_prefs,
+    resolve_region,
+)
+from jp_postal_polygons.crosswalk import (
+    MunicipalityCrosswalk,
+    load_municipality_crosswalk,
+    resolve_target_municipality,
+    source_estat_codes_for_targets,
+)
+from jp_postal_polygons.exporter import export_distribution
+from jp_postal_polygons.geometry import (
+    build_areas_geojson,
+    build_deferred_geojson,
+    load_estat_ward_shapes,
+)
+from jp_postal_polygons.match import (
+    CrosswalkRecord,
+    EstatFeatureMeta,
+    PostalStatusRecord,
+    build_postal_status_records,
+    load_overrides,
+    load_postal_rows,
+    load_postal_wards,
+    quarantine_suspicious_remainders,
+    run_matching,
+    write_crosswalk_csv,
+    write_postal_status_csv,
+)
+from jp_postal_polygons.population import build_census_allocation
+from jp_postal_polygons.report import generate_reports
+from jp_postal_polygons.spatial_oaza import resolve_oaza_koaza_spatial
+from jp_postal_polygons.split_banchi import SplitPiece, run_split_banchi
+
+
+def _parse_municipalities_arg(raw_values: list[str] | None) -> list[str] | None:
+    """Parse space- or comma-separated municipality codes into a flat list."""
+    if not raw_values:
+        return None
+    codes = [item.strip() for value in raw_values for item in value.split(",") if item.strip()]
+    return codes or None
+
+
+def _resolve_cli_region(
+    region: str | None,
+    pref: str | None,
+    municipalities: list[str] | None,
+    *,
+    default_region: str | None = None,
+) -> RegionSpec:
+    """Resolve RegionSpec from CLI selector flags, applying default_region if none given."""
+    if not region and not pref and not municipalities:
+        region = default_region
+    return resolve_region(
+        region=region,
+        pref=pref,
+        municipalities=municipalities,
+        postal_zip_path=RAW_DIR / "utf_ken_all.zip",
+    )
+
+
+def _compute_overrides_hash(override_paths: list[Path]) -> str:
+    """Compute a deterministic SHA-256 over existing override CSV files."""
+    digest = hashlib.sha256()
+    for path in sorted(override_paths):
+        if path.is_file():
+            digest.update(path.name.encode("utf-8"))
+            digest.update(b"\0")
+            digest.update(path.read_bytes())
+            digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def _load_region_estat_features(
+    region_spec: RegionSpec,
+    sources: SourcesConfig,
+    muni_crosswalk: MunicipalityCrosswalk,
+) -> tuple[list[EstatFeatureMeta], dict[tuple[str, int], BaseGeometry]]:
+    """Load e-Stat shapefiles for region_spec, expanding and remapping via crosswalk."""
+    target_set = set(region_spec.municipality_codes)
+    source_codes = source_estat_codes_for_targets(region_spec.municipality_codes, muni_crosswalk)
+
+    raw_by_target: dict[str, list[tuple[EstatFeatureMeta, BaseGeometry | None, str]]] = defaultdict(
+        list
+    )
+    for src_code in source_codes:
+        zip_path = RAW_DIR / sources.estat_raw_subdir / f"{src_code}.zip"
+        ward_metas, ward_geoms = load_estat_ward_shapes(zip_path, src_code)
+        for meta in ward_metas:
+            target_code = resolve_target_municipality(
+                old_municipality=src_code,
+                key_code=meta.key_code,
+                s_name=meta.s_name,
+                s_name_norm=meta.s_name_norm,
+                crosswalk=muni_crosswalk,
+            )
+            if target_code not in target_set:
+                continue
+            geom = ward_geoms.get((src_code, meta.source_row))
+            raw_by_target[target_code].append((meta, geom, src_code))
+
+    estat_features: list[EstatFeatureMeta] = []
+    geometries: dict[tuple[str, int], BaseGeometry] = {}
+
+    for target_code in sorted(raw_by_target.keys()):
+        items = raw_by_target[target_code]
+        has_remap = any(src_code != target_code for _, _, src_code in items)
+        if not has_remap:
+            for meta, geom, src_code in items:
+                updated_meta = (
+                    meta
+                    if meta.source_municipality == src_code
+                    else replace(meta, source_municipality=src_code)
+                )
+                estat_features.append(updated_meta)
+                if geom is not None:
+                    geometries[(target_code, meta.source_row)] = geom
+        else:
+            for new_row, (meta, geom, src_code) in enumerate(items):
+                updated_meta = replace(
+                    meta,
+                    municipality=target_code,
+                    source_municipality=src_code,
+                    source_row=new_row,
+                )
+                estat_features.append(updated_meta)
+                if geom is not None:
+                    geometries[(target_code, new_row)] = geom
+
+    return estat_features, geometries
+
+
+def _run_region_pipeline(
+    region_spec: RegionSpec,
+    out_dir: Path,
+) -> dict[str, Any]:
+    """Run matching, GeoJSON export, banchi splitting, and reports into out_dir."""
+    sources = load_sources_config()
+    muni_crosswalk = load_municipality_crosswalk()
+
+    postal_zip_path = RAW_DIR / "utf_ken_all.zip"
+    wards = load_postal_wards(postal_zip_path, region_spec.municipality_codes)
+    postal_rows = load_postal_rows(postal_zip_path, wards)
+
+    estat_features, geometries = _load_region_estat_features(
+        region_spec=region_spec,
+        sources=sources,
+        muni_crosswalk=muni_crosswalk,
+    )
+
+    override_paths = override_paths_for_prefs(region_spec.pref_codes)
+    overrides = load_overrides(override_paths)
+    overrides_hash = _compute_overrides_hash(override_paths)
+
+    crosswalk, postal_status = run_matching(estat_features, postal_rows, overrides, wards=wards)
+    crosswalk, postal_status, spatial_pieces, spatial_metrics = resolve_oaza_koaza_spatial(
+        crosswalk=crosswalk,
+        postal_status=postal_status,
+        geometries=geometries,
+        postal_rows=postal_rows,
+        raw_dir=RAW_DIR,
+        ward_names=wards,
+        sources=sources,
+        municipality_crosswalk=muni_crosswalk,
+    )
+    # 根拠不足の疑義残余 (tier3_remainder) が誤って単一郵便番号ポリゴン/人口へ流入する経路を
+    # 遮断するため、未マッチ通常郵便番号が残る自治体（〇〇一円除く）の残余を隔離する。
+    crosswalk, quarantine_metrics = quarantine_suspicious_remainders(
+        crosswalk=crosswalk,
+        postal_rows=postal_rows,
+        postal_status=postal_status,
+    )
+    extra_pre_split_pieces = [
+        (
+            p.municipality,
+            p.postcode,
+            "split_oaza_spatial"
+            if p.split_method == "mlit_oaza_spatial_voronoi"
+            else (
+                p.split_method
+                if p.split_method in ("mlit_oaza_voronoi", "unnamed_land_remainder_fallback")
+                else "split_voronoi"
+            ),
+        )
+        for p in spatial_pieces
+    ]
+    postal_status = build_postal_status_records(
+        crosswalk=crosswalk,
+        postal_rows=postal_rows,
+        wards=wards,
+        extra_matched_pieces=extra_pre_split_pieces,
+    )
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    write_crosswalk_csv(crosswalk, out_dir / "crosswalk.csv")
+    write_postal_status_csv(postal_status, out_dir / "postal_status.csv")
+
+    geom_stats = build_areas_geojson(
+        crosswalk,
+        geometries,
+        postal_rows,
+        out_dir / "areas.geojson",
+        ward_names=wards,
+    )
+    deferred_count = build_deferred_geojson(
+        crosswalk,
+        geometries,
+        out_dir / "deferred_areas.geojson",
+        ward_names=wards,
+    )
+    split_pieces: list[SplitPiece] = []
+    split_metrics = run_split_banchi(
+        crosswalk=crosswalk,
+        geometries=geometries,
+        postal_rows=postal_rows,
+        raw_dir=RAW_DIR,
+        out_dir=out_dir,
+        ward_names=wards,
+        sources=sources,
+        municipality_crosswalk=muni_crosswalk,
+        overrides_hash=overrides_hash,
+        split_pieces_out=split_pieces,
+        extra_split_pieces=spatial_pieces,
+    )
+    all_split_pieces = split_pieces + spatial_pieces
+    extra_resolved_codes = {(p.municipality, p.postcode) for p in spatial_pieces}
+
+    # Refresh postal_status including postcodes resolved during run_split_banchi
+    # (e.g., unnamed_land_oaza_split in 03215 奥州市, 23447 武豊町, 32527 知夫村, 43506 湯前町)
+    extra_status_pieces = [
+        (
+            p.municipality,
+            p.postcode,
+            "split_oaza_spatial"
+            if p.split_method == "mlit_oaza_spatial_voronoi"
+            else (
+                p.split_method
+                if p.split_method in ("mlit_oaza_voronoi", "unnamed_land_remainder_fallback")
+                else "split_voronoi"
+            ),
+        )
+        for p in all_split_pieces
+    ]
+    postal_status = build_postal_status_records(
+        crosswalk=crosswalk,
+        postal_rows=postal_rows,
+        wards=wards,
+        extra_matched_pieces=extra_status_pieces,
+    )
+    write_postal_status_csv(postal_status, out_dir / "postal_status.csv")
+
+    final_geom_stats = split_metrics.get("merged_areas_geometry") or geom_stats
+    metrics = generate_reports(
+        crosswalk,
+        postal_status,
+        final_geom_stats,
+        out_dir,
+        split_metrics=split_metrics,
+        ward_names=wards,
+        extra_resolved_codes=extra_resolved_codes,
+    )
+    return {
+        "sources": sources,
+        "wards": wards,
+        "postal_rows": postal_rows,
+        "estat_features": estat_features,
+        "geometries": geometries,
+        "crosswalk": crosswalk,
+        "postal_status": postal_status,
+        "split_pieces": all_split_pieces,
+        "split_metrics": split_metrics,
+        "spatial_metrics": spatial_metrics,
+        "quarantine_metrics": quarantine_metrics,
+        "deferred_count": deferred_count,
+        "metrics": metrics,
+    }
+
+
+def _update_regions_index(current_region: RegionSpec) -> None:
+    """Scan built output/*/metrics.json directories and write sorted output/regions_index.json."""
+    labels: dict[str, str] = {}
+    try:
+        for rid, spec in load_regions().items():
+            labels[rid] = spec.label
+    except (FileNotFoundError, ValueError):
+        pass
+
+    if REGIONS_INDEX_PATH.is_file():
+        try:
+            existing = json.loads(REGIONS_INDEX_PATH.read_text(encoding="utf-8"))
+            for item in existing.get("regions", []):
+                if isinstance(item, dict) and isinstance(item.get("region_id"), str):
+                    rid = item["region_id"]
+                    if rid not in labels and isinstance(item.get("label"), str):
+                        labels[rid] = item["label"]
+        except (json.JSONDecodeError, OSError):
+            pass
+
+    labels[current_region.region_id] = current_region.label
+
+    entries: list[dict[str, object]] = []
+    if OUTPUT_ROOT.is_dir():
+        for subdir in sorted(OUTPUT_ROOT.iterdir(), key=lambda p: p.name):
+            if not subdir.is_dir():
+                continue
+            metrics_path = subdir / "metrics.json"
+            if not metrics_path.is_file():
+                continue
+            metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
+            overall = metrics.get("overall", {})
+            by_muni = metrics.get("by_municipality", {})
+            sv = metrics.get("split_voronoi", {})
+            region_id = subdir.name
+            entries.append(
+                {
+                    "region_id": region_id,
+                    "label": labels.get(region_id, region_id),
+                    "municipality_count": len(by_muni),
+                    "polygons_generated": int(overall.get("postal_polygons_generated", 0)),
+                    "non_building_coverage_pct": float(
+                        overall.get("postal_non_building_coverage_pct", 0.0)
+                    ),
+                    "mlit_point_accuracy_pct": float(sv.get("mlit_point_accuracy_pct", 0.0)),
+                }
+            )
+
+    REGIONS_INDEX_PATH.parent.mkdir(parents=True, exist_ok=True)
+    REGIONS_INDEX_PATH.write_text(
+        json.dumps({"regions": entries}, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _cmd_fetch(
+    force: bool,
+    include_oaza: bool = False,
+    region: str | None = None,
+    pref: str | None = None,
+    municipalities: list[str] | None = None,
+) -> RegionSpec | None:
+    """Fetch raw Japan Post, e-Stat, and MLIT ISJ archives and verify manifest."""
+    sources = load_sources_config()
+    estat_key = sources.estat_manifest_key
+    mlit_key = sources.mlit_isj_raw_subdir
+    oaza_key = sources.mlit_oaza_isj_raw_subdir
+
+    if region or pref or municipalities:
+        if pref and not region and not municipalities:
+            ingest._fetch_postal(force=force, existing_manifest=ingest._load_existing_manifest())
+        region_spec = _resolve_cli_region(region, pref, municipalities)
+        ingest.fetch_region(region_spec, force=force, include_oaza=include_oaza)
+        verified = ingest.verify_manifest(region_spec)
+        oaza_msg = f", {oaza_key}={len(verified.get(oaza_key, {}))}" if oaza_key in verified else ""
+        print(
+            f"Fetch complete ({region_spec.region_id}): postal=1, "
+            f"{estat_key}={len(region_spec.municipality_codes)} "
+            f"(total_manifest={len(verified.get(estat_key, {}))}), "
+            f"{mlit_key}={len(region_spec.pref_codes)}{oaza_msg} (manifest verified)"
+        )
+        return region_spec
+
+    ingest.fetch_all(force=force, include_oaza=include_oaza)
+    verified = ingest.verify_manifest()
+    estat_count = len(verified.get(estat_key, {}))
+    mlit_count = len(verified.get(mlit_key, {}))
+    oaza_msg = f", {oaza_key}={len(verified.get(oaza_key, {}))}" if oaza_key in verified else ""
+    print(
+        f"Fetch complete (all): postal=1, {estat_key}={estat_count}, "
+        f"{mlit_key}={mlit_count}{oaza_msg} (manifest verified)"
+    )
+    return None
+
+
+def _cmd_build(region_spec: RegionSpec) -> None:
+    """Build deterministic estimated postal polygons, Voronoi splits, and audit reports."""
+    ingest.verify_manifest(region_spec)
+    out_dir = output_dir_for_region(region_spec.region_id)
+    result = _run_region_pipeline(region_spec, out_dir=out_dir)
+
+    _update_regions_index(region_spec)
+    db_path = OUTPUT_ROOT / "analytics.duckdb"
+    rebuild_analytics_db(OUTPUT_ROOT, db_path=db_path)
+
+    metrics = result["metrics"]
+    overall = metrics["overall"]
+    sv = metrics["split_voronoi"]
+    deferred_count = result["deferred_count"]
+    print(
+        f"Build complete ({region_spec.region_id}): "
+        f"estat={overall['estat_assigned_features']}/{overall['estat_total_features']} assigned, "
+        f"polygons={overall['postal_polygons_generated']}/{overall['postal_unique_postcodes']} "
+        f"({overall['postal_coverage_pct']}%, "
+        f"non-building {overall['postal_non_building_coverage_pct']}%, "
+        f"resolvable {overall['postal_resolvable_coverage_pct']}%), "
+        f"initial_deferred={deferred_count}, "
+        f"voronoi={sv['resolved_features']}/{sv['total_deferred_banchi_features']} resolved "
+        f"(point_acc={sv['mlit_point_accuracy_pct']}%), "
+        f"output={out_dir}, "
+        f"analytics_db={db_path}"
+    )
+
+
+def _derive_geometry_method(match_tier_str: str, split_methods: set[str]) -> str:
+    """Derive a concise geometry_method label from match tiers and split methods."""
+    if split_methods:
+        if len(split_methods) == 1:
+            return next(iter(split_methods))
+        return ";".join(sorted(split_methods))
+    if "tier0_override" in match_tier_str:
+        return "override_direct"
+    if "tier3_remainder" in match_tier_str:
+        return "remainder_direct"
+    return "direct"
+
+
+def _derive_confidence_level(match_tier_str: str, split_methods: set[str]) -> str:
+    """Derive a deterministic confidence_level from match tiers and split methods."""
+    if (
+        "voronoi" in split_methods
+        or "mlit_oaza_voronoi" in split_methods
+        or "mlit_oaza_spatial_voronoi" in split_methods
+        or "tier2_oaza_spatial" in match_tier_str
+    ):
+        return "medium"
+    if "mlit_single_postcode" in split_methods or "single_conflict_postcode" in split_methods:
+        return "medium"
+    if "unnamed_land_remainder_fallback" in split_methods or "tier3_remainder" in match_tier_str:
+        return "low"
+    return "high"
+
+
+def _cmd_export_dist(
+    region_spec: RegionSpec,
+    dataset_version: str,
+    postal_version: str,
+    out_dir: Path,
+    row_group_size: int,
+    run_benchmark: bool,
+    enforce_quality_gate: bool = False,
+) -> None:
+    """Run Option A census allocation and export distribution artifacts into out_dir."""
+    ingest.verify_manifest(region_spec)
+
+    with tempfile.TemporaryDirectory(prefix="jp_postal_dist_") as tmp_dir_str:
+        tmp_build_dir = Path(tmp_dir_str)
+        result = _run_region_pipeline(region_spec, out_dir=tmp_build_dir)
+
+        sources: SourcesConfig = result["sources"]
+        estat_features: list[EstatFeatureMeta] = result["estat_features"]
+        geometries: dict[tuple[str, int], BaseGeometry] = result["geometries"]
+        crosswalk: list[CrosswalkRecord] = result["crosswalk"]
+        postal_status: list[PostalStatusRecord] = result["postal_status"]
+        split_pieces: list[SplitPiece] = result["split_pieces"]
+        metrics: dict[str, Any] = result["metrics"]
+
+        split_methods_by_key: dict[tuple[str, str], set[str]] = defaultdict(set)
+        split_points_by_key: dict[tuple[str, str], int] = defaultdict(int)
+        for piece in split_pieces:
+            split_methods_by_key[(piece.municipality, piece.postcode)].add(piece.split_method)
+            split_points_by_key[(piece.municipality, piece.postcode)] += int(piece.point_count)
+
+        statuses_by_key: dict[tuple[str, str], set[str]] = defaultdict(set)
+        for ps in postal_status:
+            if ps.category not in ("building_floor", "remainder"):
+                statuses_by_key[(ps.municipality, ps.postcode)].add(ps.status)
+        partial_postcodes: set[tuple[str, str]] = {
+            k
+            for k, sts in statuses_by_key.items()
+            if "partial_banchi_split" in sts
+            or (
+                bool(sts & {"matched"})
+                and bool(sts & {"unmatched", "banchi_split_deferred", "homonym_touri_deferred"})
+            )
+        }
+
+        areas_geojson = json.loads((tmp_build_dir / "areas.geojson").read_text(encoding="utf-8"))
+        areas_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+        merged_area_geoms: dict[tuple[str, str], BaseGeometry] = {}
+
+        for feat in areas_geojson.get("features", []):
+            props = feat["properties"]
+            muni = str(props["municipality"]).strip()
+            postcode = str(props["postcode"]).strip()
+            geom = shape(feat["geometry"])
+            match_method = str(props.get("match_tier") or "")
+            s_methods = split_methods_by_key.get((muni, postcode), set())
+
+            areas_by_key[(muni, postcode)] = {
+                "geom": geom,
+                "ward_name": str(props.get("ward_name") or ""),
+                "postal_town": str(props.get("postal_town") or ""),
+                "is_partial": (muni, postcode) in partial_postcodes,
+                "match_method": match_method,
+                "geometry_method": _derive_geometry_method(match_method, s_methods),
+                "confidence_level": _derive_confidence_level(match_method, s_methods),
+                "reference_point_count": split_points_by_key.get((muni, postcode), 0),
+                "source_area_count": int(props.get("source_parts") or 0),
+            }
+            merged_area_geoms[(muni, postcode)] = geom
+
+        leaked_remainder_munis = {
+            ps.municipality
+            for ps in postal_status
+            if ps.status == "unmatched"
+            and ps.category not in ("building_floor", "remainder", "homonym_touri")
+        }
+        census_crosswalk, postal_stats, population_summary = build_census_allocation(
+            estat_features=estat_features,
+            crosswalk=crosswalk,
+            geometries=geometries,
+            split_pieces=split_pieces,
+            census_year=sources.estat_year,
+            postal_version=postal_version,
+            dataset_version=dataset_version,
+            merged_area_geoms=merged_area_geoms,
+            leaked_remainder_munis=leaked_remainder_munis,
+        )
+
+        deferred_geojson = json.loads(
+            (tmp_build_dir / "deferred_areas.geojson").read_text(encoding="utf-8")
+        )
+        deferred_records: list[tuple[CrosswalkRecord, BaseGeometry]] = []
+        for idx, feat in enumerate(deferred_geojson.get("features", [])):
+            props = feat["properties"]
+            geom = shape(feat["geometry"])
+            deferred_records.append(
+                (
+                    CrosswalkRecord(
+                        municipality=str(props.get("municipality") or ""),
+                        ward_name=str(props.get("ward_name") or ""),
+                        source_row=idx,
+                        key_code=str(props.get("key_code") or ""),
+                        s_name=str(props.get("s_name") or ""),
+                        s_name_norm="",
+                        postcode="",
+                        match_tier=str(props.get("match_tier") or ""),
+                        match_rule=str(props.get("defer_reason") or ""),
+                        conflict_postcodes=str(props.get("conflict_postcodes") or ""),
+                    ),
+                    geom,
+                )
+            )
+
+        summary = export_distribution(
+            areas_by_key=areas_by_key,
+            postal_stats=postal_stats,
+            census_crosswalk=census_crosswalk,
+            population_summary=population_summary,
+            crosswalk=crosswalk,
+            postal_status=postal_status,
+            deferred_records=deferred_records,
+            out_dir=out_dir,
+            dataset_version=dataset_version,
+            postal_version=postal_version,
+            sources_config=sources,
+            row_group_size=row_group_size,
+            run_benchmark=run_benchmark,
+            overall_metrics=metrics.get("overall"),
+            region_id=region_spec.region_id,
+            expected_municipalities=region_spec.municipality_codes,
+            enforce_quality_gate=enforce_quality_gate,
+        )
+
+    overlap_info = summary["overlap_check"]
+    print(
+        f"Export complete ({region_spec.region_id}, {dataset_version}): "
+        f"areas={summary['areas_count']}, "
+        f"census_crosswalk={summary['census_crosswalk_count']}, "
+        f"geojson_prefs={summary['geojson_prefecture_count']}, "
+        f"overlaps={overlap_info['overlap_pair_count']} ({overlap_info['total_overlap_area_m2']} m2), "
+        f"conservation_violations={population_summary['conservation_violations']}, "
+        f"out_dir={out_dir}"
+    )
+
+
+def _cmd_export_db() -> None:
+    """Rebuild output/analytics.duckdb from all built output regions."""
+    db_path = OUTPUT_ROOT / "analytics.duckdb"
+    counts = rebuild_analytics_db(OUTPUT_ROOT, db_path=db_path)
+    counts_str = ", ".join(f"{name}={count}" for name, count in counts.items())
+    print(f"Analytics DB rebuilt ({db_path}): {counts_str}")
+
+
+def _add_region_selector_args(parser: argparse.ArgumentParser) -> None:
+    """Add --region, --pref, and --municipalities selector flags to a subparser."""
+    parser.add_argument(
+        "--region",
+        default=None,
+        help="Preset region ID from config/regions.json (e.g. tokyo23, kyoto_city, all_japan).",
+    )
+    parser.add_argument(
+        "--pref",
+        default=None,
+        help="2-digit prefecture code (e.g. 13, 26).",
+    )
+    parser.add_argument(
+        "--municipalities",
+        nargs="+",
+        default=None,
+        help="Comma- or space-separated 5-digit JIS municipality codes.",
+    )
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    """Construct top-level argparse parser with fetch, build, all, export-dist, and export-db."""
+    parser = argparse.ArgumentParser(
+        prog="jp-postal",
+        description="Deterministic nationwide generator of estimated Japan postal code polygons.",
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    fetch_parser = subparsers.add_parser(
+        "fetch",
+        help="Download raw Japan Post, e-Stat, and MLIT ISJ datasets and write manifest.json.",
+    )
+    fetch_parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Re-download files even if valid archives already exist locally.",
+    )
+    fetch_parser.add_argument(
+        "--include-oaza",
+        action="store_true",
+        help="Also fetch MLIT Oaza/Chome-level ISJ archives and record in manifest.json.",
+    )
+    _add_region_selector_args(fetch_parser)
+
+    build_parser = subparsers.add_parser(
+        "build",
+        help="Verify manifest, match town names, split banchi via Voronoi, and export GeoJSON/reports.",
+    )
+    _add_region_selector_args(build_parser)
+
+    all_parser = subparsers.add_parser(
+        "all",
+        help="Run fetch followed by build.",
+    )
+    all_parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Re-download files even if valid archives already exist locally.",
+    )
+    all_parser.add_argument(
+        "--include-oaza",
+        action="store_true",
+        help="Also fetch MLIT Oaza/Chome-level ISJ archives and record in manifest.json.",
+    )
+    _add_region_selector_args(all_parser)
+
+    dist_parser = subparsers.add_parser(
+        "export-dist",
+        help="Run Option A allocation and export GeoParquet 1.1, gzip GeoJSON, views.sql, and checksums.",
+    )
+    _add_region_selector_args(dist_parser)
+    default_ver = datetime.now(UTC).strftime("v%Y.%m")
+    default_postal_ver = datetime.now(UTC).strftime("%Y.%m")
+    dist_parser.add_argument(
+        "--version",
+        default=default_ver,
+        help=f"Release CalVer version tag (default: {default_ver}).",
+    )
+    dist_parser.add_argument(
+        "--postal-version",
+        default=default_postal_ver,
+        help=f"Japan Post source version label (default: {default_postal_ver}).",
+    )
+    dist_parser.add_argument(
+        "--out-dir",
+        default=None,
+        help="Output distribution directory (default: dist/<version>).",
+    )
+    dist_parser.add_argument(
+        "--row-group-size",
+        type=int,
+        default=8192,
+        help="GeoParquet row group size (default: 8192).",
+    )
+    dist_parser.add_argument(
+        "--benchmark-row-groups",
+        action="store_true",
+        help="Benchmark row group sizes (2048, 8192, 32768) and include results in metadata/report.",
+    )
+    dist_parser.add_argument(
+        "--enforce-quality-gate",
+        action="store_true",
+        help="Fail with non-zero exit if any mandatory integrity or regression gate check fails.",
+    )
+
+    subparsers.add_parser(
+        "export-db",
+        help="Rebuild output/analytics.duckdb from all built region outputs.",
+    )
+
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    """CLI entrypoint for jp-postal."""
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+
+    if args.command == "export-db":
+        _cmd_export_db()
+        return
+
+    munis = _parse_municipalities_arg(args.municipalities)
+
+    if args.command == "fetch":
+        _cmd_fetch(
+            force=args.force,
+            include_oaza=args.include_oaza,
+            region=args.region,
+            pref=args.pref,
+            municipalities=munis,
+        )
+    elif args.command == "build":
+        region_spec = _resolve_cli_region(
+            args.region,
+            args.pref,
+            munis,
+            default_region="tokyo23",
+        )
+        _cmd_build(region_spec)
+    elif args.command == "all":
+        fetched_spec = _cmd_fetch(
+            force=args.force,
+            include_oaza=args.include_oaza,
+            region=args.region,
+            pref=args.pref,
+            municipalities=munis,
+        )
+        region_spec = fetched_spec or _resolve_cli_region(
+            args.region,
+            args.pref,
+            munis,
+            default_region="tokyo23",
+        )
+        _cmd_build(region_spec)
+    elif args.command == "export-dist":
+        region_spec = _resolve_cli_region(
+            args.region,
+            args.pref,
+            munis,
+            default_region="all_japan",
+        )
+        out_dir = Path(args.out_dir) if args.out_dir else (ROOT_DIR / "dist" / args.version)
+        _cmd_export_dist(
+            region_spec=region_spec,
+            dataset_version=args.version,
+            postal_version=args.postal_version,
+            out_dir=out_dir,
+            row_group_size=args.row_group_size,
+            run_benchmark=args.benchmark_row_groups,
+            enforce_quality_gate=args.enforce_quality_gate,
+        )
+
+
+if __name__ == "__main__":
+    main()

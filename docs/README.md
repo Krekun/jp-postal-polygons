@@ -1,0 +1,27 @@
+# ドキュメント一覧（jp-postal-polygons）
+
+**jp-postal-polygons** の利用・権利表示・品質監査・ルール仕様に関するドキュメント案内です。プロジェクト全体の概要と使い方はルートの [`README.md`](../README.md) を参照してください。
+
+## 1. 利用者向け（ガイド・出典・ライセンス・免責）
+
+| ドキュメント | 内容 |
+|---|---|
+| [`address-matching-guide.md`](address-matching-guide.md) | 日本の住所のクセ（異体字・大字/小字・平成の大合併・ご当地ルール等）とルールベース判定・限界の解説ガイド |
+| [`duckdb-guide.md`](duckdb-guide.md) | 全国配布 Parquet・`views.sql` とローカル `analytics.duckdb` の構造解説、SQL / Python 分析クエリ集 |
+| [`SOURCES.md`](SOURCES.md) | 一次データ3ソース（e-Stat・MLIT・日本郵便）の正式名称、利用規約、原本 ZIP 再配布ポリシー、出典・免責テンプレート |
+| [`LICENSE`](../LICENSE) / [`LICENSE-DATA`](../LICENSE-DATA) | ライセンス定義（コード・設定: MIT License / 生成データ成果物: CC BY 4.0、名義 `Kuretan`） |
+| [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md) | 異体字辞書・正規化ロジック等で利用しているサードパーティ OSS の権利表示 |
+
+## 2. 開発者向け（ルール仕様・辞書）
+
+| ドキュメント | 内容 |
+|---|---|
+| [`special-rules-catalog.md`](special-rules-catalog.md) | 全国展開で導入した特殊処理・例外ルール（正規化・照合・空間分割・人口按分・監査分類）の理由・自治体実例・実装箇所カタログ |
+| [`config/itaiji_dic_README.md`](../config/itaiji_dic_README.md) | 異体字・旧字体辞書 `itaiji_dic.json`（729字）の出典と正規化ポリシー |
+
+## 3. 監査・未解決データ
+
+| ドキュメント | 内容 |
+|---|---|
+| [`audit/unmapped-audit.md`](audit/unmapped-audit.md) | 全国47都道府県における未紐付け・分割不能郵便番号の全件監査結果と 4分類定義（スキーマ v2） |
+| [`audit/planned-144-verdict.md`](audit/planned-144-verdict.md) | 旧 `planned` 144件の全件精査・採否判定レポート（実行メタデータ・採否根拠・`overrides` 反映結果） |

@@ -1,0 +1,555 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>地図にできていない郵便番号の一覧 | jp-postal-polygons</title>
+  <meta name="description" content="全国7桁郵便番号のうち地図化できていない郵便番号（今後対応予定・元データの制約・地図の対象外）を検索・CSV出力できる監査ビューア。" />
+  <link rel="canonical" href="https://postal-data.kuretan-lab.com/unmapped.html" />
+  <meta property="og:site_name" content="jp-postal-polygons" />
+  <meta property="og:title" content="地図にできていない郵便番号の一覧 | jp-postal-polygons" />
+  <meta property="og:description" content="全国120,882件の郵便番号のうち未解決・対象外となった理由を検索・フィルタ・CSV出力で確認できます。" />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://postal-data.kuretan-lab.com/unmapped.html" />
+  <meta property="og:locale" content="ja_JP" />
+  <meta name="twitter:card" content="summary" />
+  <link rel="stylesheet" href="shared.css" />
+  <style>
+    /* Page-specific layout only. Tokens/chrome/badges/tables come from shared.css. */
+    .page-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .page-head .lead { margin: 4px 0 0; }
+
+    .cat-kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 10px;
+    }
+    button.kpi-card {
+      font-family: inherit;
+      color: inherit;
+      text-align: left;
+      cursor: pointer;
+      transition: box-shadow 0.14s, border-color 0.14s, transform 0.12s;
+    }
+    button.kpi-card:hover,
+    button.kpi-card:focus-visible {
+      box-shadow: var(--shadow);
+      transform: translateY(-1px);
+      outline: none;
+    }
+    button.kpi-card[aria-pressed="true"] {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.2);
+      background: var(--primary-bg);
+    }
+    button.kpi-card.is-warn[aria-pressed="true"] {
+      border-color: var(--warn);
+      box-shadow: 0 0 0 2px rgba(180, 83, 9, 0.2);
+      background: var(--warn-bg);
+    }
+    .kpi-card.is-static {
+      background: var(--bg-subtle);
+    }
+
+    .chip-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+    .chip {
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 12px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-card);
+      color: var(--text-muted);
+      font-family: inherit;
+      font-size: var(--fs-sm);
+      font-weight: 700;
+      cursor: pointer;
+      transition: background 0.12s, border-color 0.12s, color 0.12s;
+    }
+    .chip:hover { border-color: var(--primary); color: var(--text-main); }
+    .chip.active {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #ffffff;
+    }
+
+    .filters {
+      display: grid;
+      grid-template-columns: minmax(220px, 1.3fr) minmax(150px, 0.8fr) minmax(220px, 1.4fr) auto;
+      gap: 10px;
+      margin-bottom: 14px;
+      align-items: end;
+    }
+    @media (max-width: 860px) {
+      .filters { grid-template-columns: 1fr 1fr; }
+    }
+    @media (max-width: 540px) {
+      .filters { grid-template-columns: 1fr; }
+    }
+    .field label {
+      display: block;
+      font-size: var(--fs-xs);
+      font-weight: 700;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+    }
+
+    .table-wrap.tall { max-height: 620px; }
+    .reason-title { font-weight: 700; color: var(--text-main); }
+    .hint-sub { font-size: var(--fs-xs); color: var(--text-muted); margin-top: 2px; }
+
+    .pagination {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-top: 12px;
+      font-size: var(--fs-sm);
+      color: var(--text-muted);
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .pager { display: flex; gap: 6px; align-items: center; }
+
+    .footnote {
+      margin: 0;
+      font-size: var(--fs-xs);
+      color: var(--text-light);
+      line-height: 1.6;
+    }
+    .tech-note {
+      padding: 12px 16px;
+    }
+    .tech-note details.dev-details {
+      margin-top: 0;
+      border-top: none;
+      padding-top: 0;
+      font-size: var(--fs-sm);
+      color: var(--text-muted);
+    }
+    .tech-note details.dev-details ul {
+      margin: 8px 0 4px;
+      padding-left: 20px;
+      line-height: 1.7;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-brand">
+      <span class="unofficial-tag">非公式・推定データ（CC BY 4.0 / Kuretan）</span>
+      <span class="topbar-title">jp-postal-polygons</span>
+    </div>
+    <nav class="nav-pills" aria-label="画面切替">
+      <a class="pill" href="guide.html">📖 はじめての方へ（図解）</a>
+      <a class="pill" href="release.html">🗺️ 全国地図（47都道府県）</a>
+      <a class="pill active" href="unmapped.html" aria-current="page">🔍 未解決データ一覧</a>
+      <a class="pill" href="index.html" data-local-only="true">🔬 詳細検証（東京・京都）</a>
+    </nav>
+    <div class="topbar-links" aria-label="外部リンク">
+      <a class="topbar-ext" href="https://github.com/Krekun/jp-postal-polygons" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a class="topbar-ext" href="https://github.com/Krekun/jp-postal-polygons/releases/tag/v2026.12" target="_blank" rel="noopener noreferrer">配布データ v2026.12</a>
+      <a class="topbar-ext" href="https://huggingface.co/datasets/Krekun/jp-postal-polygons" target="_blank" rel="noopener noreferrer">HF Datasets</a>
+    </div>
+  </header>
+
+  <main class="container wide">
+    <div id="loadError" class="callout callout-danger hidden" role="alert">
+      データファイル（<code>unmapped_data.js</code>）の読み込みに失敗しました。ファイルを配置し直してページを再読み込みしてください。
+    </div>
+
+    <section class="page-head">
+      <div>
+        <h1 class="page-title">地図にできていない郵便番号の一覧</h1>
+        <p class="lead" id="leadLine">読込中...</p>
+      </div>
+      <button class="btn btn-primary" id="exportCsvBtn" type="button" title="現在絞り込んでいる一覧をCSVファイル（Excel対応）として保存します">📥 表示中の一覧をCSV保存</button>
+    </section>
+
+    <div class="callout callout-info" id="snapshotNote">
+      この一覧は手動で作成したスナップショットです。通常のビルドでは自動更新されません。
+    </div>
+
+    <section class="cat-kpi-grid" id="catKpiGrid" aria-label="分類ごとの件数"></section>
+
+    <section class="section-card">
+      <div class="chip-row" id="catChips" role="group" aria-label="区分で絞り込み"></div>
+
+      <div class="filters">
+        <div class="field">
+          <label for="reasonFilter">理由で絞り込み</label>
+          <select id="reasonFilter" class="select-box"><option value="ALL">すべての理由</option></select>
+        </div>
+        <div class="field">
+          <label for="prefFilter">都道府県</label>
+          <select id="prefFilter" class="select-box"><option value="ALL">全国</option></select>
+        </div>
+        <div class="field">
+          <label for="searchInput">キーワード検索（市区町村コード・郵便番号・町名）</label>
+          <input id="searchInput" class="input-box" type="search" placeholder="例: 01204, 060-0810, 南外, 長沼..." />
+        </div>
+        <div>
+          <button class="btn" id="resetFilterBtn" type="button">絞り込みを解除</button>
+        </div>
+      </div>
+
+      <div class="table-wrap tall">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>区分</th>
+              <th>都道府県・市区町村</th>
+              <th>郵便番号</th>
+              <th>町名（日本郵便の表記）</th>
+              <th>理由・手がかり</th>
+            </tr>
+          </thead>
+          <tbody id="itemsBody"></tbody>
+        </table>
+      </div>
+
+      <div class="pagination">
+        <span id="itemsCountText">0 件</span>
+        <div class="pager">
+          <button class="btn btn-sm" id="prevPageBtn" type="button">← 前へ</button>
+          <span id="pageLabel">1 / 1</span>
+          <button class="btn btn-sm" id="nextPageBtn" type="button">次へ →</button>
+        </div>
+      </div>
+    </section>
+
+    <p class="footnote" id="footnoteLine"></p>
+
+    <section class="card tech-note">
+      <details class="dev-details">
+        <summary>技術メモ・更新方法</summary>
+        <ul>
+          <li>「今後対応予定」の項目は、自治体資料を確認のうえ <code>config/overrides/</code> に個別対応表を追記して対応予定です。</li>
+          <li>本一覧は <code>scripts/audit_unmapped_nationwide.py</code> を手動実行して生成したスナップショットです。</li>
+          <li id="qualityLine"></li>
+        </ul>
+      </details>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="site-footer-inner">
+      <div class="footer-links">
+        <a href="https://github.com/Krekun/jp-postal-polygons" target="_blank" rel="noopener noreferrer">GitHub リポジトリ</a>
+        <a href="https://github.com/Krekun/jp-postal-polygons/releases/tag/v2026.12" target="_blank" rel="noopener noreferrer">GitHub Releases (v2026.12)</a>
+        <a href="https://huggingface.co/datasets/Krekun/jp-postal-polygons" target="_blank" rel="noopener noreferrer">Hugging Face Datasets</a>
+      </div>
+      <div class="footer-meta">
+        作成・著作権表示: <strong>Kuretan</strong> ｜ コード: <strong>MIT License</strong> ｜ 生成データ: <strong>CC BY 4.0</strong><br/>
+        本データは日本郵便・総務省 e-Stat・国土交通省の公表資料をもとに独自に加工・推計した<strong>非公式データ</strong>です。公式見解や法的境界を示すものではなく、配達可否判定・登記・測量等への使用や、国・府省等・日本郵便が作成したかのような態様での公表はできません。
+      </div>
+    </div>
+  </footer>
+
+  <script src="unmapped_data.js"></script>
+  <script>
+    (function () {
+      "use strict";
+      const isPublicSite = Boolean(document.querySelector('meta[name="jp-postal-site-mode"][content="public"]')) ||
+        !["127.0.0.1", "localhost", ""].includes(location.hostname);
+      if (isPublicSite) {
+        document.documentElement.classList.add("is-public-mode");
+        document.querySelectorAll("[data-local-only]").forEach((el) => {
+          el.hidden = true;
+          el.style.display = "none";
+        });
+      }
+      const data = window.UNMAPPED_AUDIT_DATA;
+      if (!data || data.schema_version !== 2) {
+        document.getElementById("loadError").classList.remove("hidden");
+        document.getElementById("leadLine").textContent = "データを読み込めませんでした。";
+        document.getElementById("exportCsvBtn").disabled = true;
+        return;
+      }
+
+      const PAGE_SIZE = 100;
+      let activeCategory = "ALL";
+      let currentPage = 1;
+      let filteredItems = data.items;
+
+      const SHORT_LABEL = {
+        planned: "今後対応予定",
+        source_limit: "元データの制約",
+        kyoto_street: "元データの制約（京都）",
+        building_floor: "地図の対象外",
+      };
+
+      const catByKey = Object.create(null);
+      const reasonByKey = Object.create(null);
+      data.categories.forEach((cat) => {
+        catByKey[cat.key] = cat;
+        (cat.reasons || []).forEach((rs) => {
+          reasonByKey[rs.key] = rs;
+        });
+      });
+
+      function esc(v) {
+        return String(v ?? "").replace(/[&<>"']/g, (ch) => (
+          { "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[ch]
+        ));
+      }
+
+      function badgeClass(badge) {
+        return badge === "warn" ? "badge-warn" : "badge-neutral";
+      }
+
+      function kpiClass(badge) {
+        return badge === "warn" ? "is-warn" : "is-neutral";
+      }
+
+      function fmtPostcode(pc) {
+        const digits = String(pc || "").replace(/\D/g, "");
+        return digits.length === 7 ? `${digits.slice(0, 3)}-${digits.slice(3)}` : String(pc || "");
+      }
+
+      function normalizeQuery(text) {
+        return String(text || "")
+          .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+          .trim()
+          .toLowerCase();
+      }
+
+      // Summary lead, manual snapshot note, footnote, and technical quality check
+      const s = data.summary;
+      document.getElementById("leadLine").textContent =
+        `全国 ${s.postal_unique_postcodes.toLocaleString()} 件のうち ${s.polygons_generated.toLocaleString()} 件（${s.coverage_pct}%）を地図化済み。高層ビルの階ごと番号・京都の通り名型を除くと ${s.resolvable_coverage_pct}%（初回ビルドは ${s.baseline_resolvable_coverage_pct}%）です。`;
+
+      document.getElementById("snapshotNote").textContent =
+        `この一覧は手動で作成したスナップショットです（${data.generated_at} 時点）。通常のビルドでは自動更新されません。`;
+
+      const unusedRemainder = (s.notes && Number(s.notes.unused_remainder_rows)) || 0;
+      document.getElementById("footnoteLine").textContent =
+        `※「以下に掲載がない場合」など実在の町域ではない代表番号 ${unusedRemainder.toLocaleString()} 件は、この一覧に含めていません。`;
+
+      const q = s.quality || {};
+      const defectCount = (q.invalid_features || 0)
+        + (q.conservation_violations || 0)
+        + (q.kigo_e_anomalies || 0)
+        + (q.remainder_leaked_features || 0);
+      const qEl = document.getElementById("qualityLine");
+      if (defectCount > 0 || (q.remainder_leaked_population || 0) > 0) {
+        qEl.innerHTML = `<span class="badge badge-danger">品質チェック要確認（誤混入区域 ${q.remainder_leaked_features || 0} 件）</span>`;
+      } else {
+        qEl.textContent = "品質チェック（図形エラー・人口整合・代表番号への誤混入）はすべて 0 件です。";
+      }
+
+      // Render 4 category KPI cards
+      const catKpiGrid = document.getElementById("catKpiGrid");
+      catKpiGrid.innerHTML = data.categories.map((cat) => {
+        const cls = kpiClass(cat.badge);
+        if (cat.in_table) {
+          return `
+            <button type="button" class="kpi-card ${cls}" data-cat="${esc(cat.key)}" aria-pressed="false">
+              <div class="kpi-title">${esc(cat.label)}</div>
+              <div class="kpi-value">${cat.count.toLocaleString()} 件</div>
+              <div class="kpi-sub">${esc(cat.description)}</div>
+            </button>`;
+        }
+        return `
+          <div class="kpi-card ${cls} is-static">
+            <div class="kpi-title">${esc(cat.label)}</div>
+            <div class="kpi-value">${cat.count.toLocaleString()} 件</div>
+            <div class="kpi-sub">${esc(cat.description)}</div>
+          </div>`;
+      }).join("");
+
+      // Render category filter chips
+      const inTableCats = data.categories.filter((c) => c.in_table);
+      const inTableTotal = inTableCats.reduce((sum, c) => sum + c.count, 0);
+      const catChipsEl = document.getElementById("catChips");
+      catChipsEl.innerHTML = [
+        `<button type="button" class="chip active" data-cat="ALL">すべて（${inTableTotal.toLocaleString()}）</button>`,
+        ...inTableCats.map((cat) => (
+          `<button type="button" class="chip" data-cat="${esc(cat.key)}">${esc(cat.label)}（${cat.count.toLocaleString()}）</button>`
+        )),
+      ].join("");
+
+      // Populate prefectures
+      const prefFilter = document.getElementById("prefFilter");
+      data.prefectures.forEach((p) => {
+        const opt = document.createElement("option");
+        opt.value = p.code;
+        opt.textContent = `${p.code} ${p.name}`;
+        prefFilter.appendChild(opt);
+      });
+
+      // Populate reason filter depending on activeCategory
+      const reasonFilter = document.getElementById("reasonFilter");
+      function rebuildReasonOptions() {
+        const prev = reasonFilter.value;
+        const cats = activeCategory === "ALL" ? inTableCats : [catByKey[activeCategory]].filter(Boolean);
+        const validKeys = new Set();
+        const opts = ['<option value="ALL">すべての理由</option>'];
+        cats.forEach((cat) => {
+          (cat.reasons || []).forEach((rs) => {
+            validKeys.add(rs.key);
+            opts.push(`<option value="${esc(rs.key)}">${esc(rs.label)}（${rs.count.toLocaleString()}件）</option>`);
+          });
+        });
+        reasonFilter.innerHTML = opts.join("");
+        reasonFilter.value = validKeys.has(prev) ? prev : "ALL";
+      }
+
+      function syncCategoryUi() {
+        catKpiGrid.querySelectorAll("button.kpi-card").forEach((btn) => {
+          btn.setAttribute("aria-pressed", btn.dataset.cat === activeCategory ? "true" : "false");
+        });
+        catChipsEl.querySelectorAll("button.chip").forEach((chip) => {
+          chip.classList.toggle("active", chip.dataset.cat === activeCategory);
+        });
+      }
+
+      function setCategory(catKey, toggleIfSame) {
+        if (toggleIfSame && activeCategory === catKey) {
+          activeCategory = "ALL";
+        } else {
+          activeCategory = catByKey[catKey] && catByKey[catKey].in_table ? catKey : "ALL";
+        }
+        syncCategoryUi();
+        rebuildReasonOptions();
+        applyFilters();
+      }
+
+      function applyFilters() {
+        const reason = reasonFilter.value;
+        const pref = prefFilter.value;
+        const rawQ = normalizeQuery(document.getElementById("searchInput").value);
+        const normQ = rawQ.replace(/[-ー−―\s]/g, "");
+
+        filteredItems = data.items.filter((it) => {
+          if (activeCategory !== "ALL" && it.c !== activeCategory) return false;
+          if (reason !== "ALL" && it.r !== reason) return false;
+          if (pref !== "ALL" && it.pref_code !== pref) return false;
+          if (rawQ) {
+            const hay = `${it.muni} ${it.pref_name} ${it.ward} ${it.postcode} ${it.town} ${it.hint}`.toLowerCase();
+            if (!hay.includes(rawQ) && (!normQ || !String(it.postcode || "").includes(normQ))) {
+              return false;
+            }
+          }
+          return true;
+        });
+        currentPage = 1;
+        renderTable();
+      }
+
+      function renderTable() {
+        const total = filteredItems.length;
+        const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+        if (currentPage > totalPages) currentPage = totalPages;
+        const start = (currentPage - 1) * PAGE_SIZE;
+        const slice = filteredItems.slice(start, start + PAGE_SIZE);
+
+        document.getElementById("itemsBody").innerHTML = slice.map((it) => {
+          const cat = catByKey[it.c] || { label: it.c, badge: "neutral" };
+          const rs = reasonByKey[it.r] || { label: it.r };
+          const shortCat = SHORT_LABEL[it.c] || cat.label;
+          return `
+            <tr>
+              <td><span class="badge ${badgeClass(cat.badge)}" title="${esc(cat.label)}">${esc(shortCat)}</span></td>
+              <td title="市区町村コード: ${esc(it.muni)}">${esc(it.pref_name)} ${esc(it.ward)}</td>
+              <td class="mono">${esc(fmtPostcode(it.postcode))}</td>
+              <td>${esc(it.town)}</td>
+              <td>
+                <div class="reason-title">${esc(rs.label)}</div>
+                <div class="hint-sub">${esc(it.hint)}</div>
+              </td>
+            </tr>`;
+        }).join("") || `<tr><td colspan="5" style="text-align:center; padding:24px; color:var(--text-light);">条件に合うデータはありません</td></tr>`;
+
+        document.getElementById("itemsCountText").textContent = total === 0
+          ? "0 件"
+          : `${total.toLocaleString()} 件が該当（${(start + 1).toLocaleString()}〜${Math.min(start + PAGE_SIZE, total).toLocaleString()} 件目を表示）`;
+        document.getElementById("pageLabel").textContent = `${currentPage} / ${totalPages}`;
+        document.getElementById("prevPageBtn").disabled = currentPage <= 1;
+        document.getElementById("nextPageBtn").disabled = currentPage >= totalPages;
+      }
+
+      // Wire events
+      catKpiGrid.addEventListener("click", (ev) => {
+        const btn = ev.target.closest("button.kpi-card[data-cat]");
+        if (btn) setCategory(btn.dataset.cat, true);
+      });
+      catChipsEl.addEventListener("click", (ev) => {
+        const chip = ev.target.closest("button.chip[data-cat]");
+        if (chip) setCategory(chip.dataset.cat, false);
+      });
+      reasonFilter.addEventListener("change", applyFilters);
+      prefFilter.addEventListener("change", applyFilters);
+      document.getElementById("searchInput").addEventListener("input", applyFilters);
+      document.getElementById("resetFilterBtn").addEventListener("click", () => {
+        activeCategory = "ALL";
+        syncCategoryUi();
+        rebuildReasonOptions();
+        reasonFilter.value = "ALL";
+        prefFilter.value = "ALL";
+        document.getElementById("searchInput").value = "";
+        applyFilters();
+      });
+      document.getElementById("prevPageBtn").addEventListener("click", () => {
+        if (currentPage > 1) {
+          currentPage--;
+          renderTable();
+        }
+      });
+      document.getElementById("nextPageBtn").addEventListener("click", () => {
+        currentPage++;
+        renderTable();
+      });
+
+      // CSV export (UTF-8 BOM, Japanese headers)
+      document.getElementById("exportCsvBtn").addEventListener("click", () => {
+        const headers = ["区分", "理由", "都道府県", "市区町村コード", "市区町村名", "郵便番号", "町名", "手がかり"];
+        const lines = [headers.join(",")];
+        filteredItems.forEach((it) => {
+          const cat = catByKey[it.c] || { label: it.c };
+          const rs = reasonByKey[it.r] || { label: it.r };
+          const row = [
+            cat.label,
+            rs.label,
+            it.pref_name,
+            it.muni,
+            it.ward,
+            fmtPostcode(it.postcode),
+            it.town,
+            it.hint,
+          ].map((val) => `"${String(val ?? "").replace(/"/g, "\"\"")}"`);
+          lines.push(row.join(","));
+        });
+        const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8;" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "unmapped_audit_filtered.csv";
+        a.click();
+        URL.revokeObjectURL(url);
+      });
+
+      // Initial state (support #planned, #source_limit, #kyoto_street deep link)
+      const hashCat = location.hash.replace(/^#/, "");
+      if (hashCat && catByKey[hashCat] && catByKey[hashCat].in_table) {
+        activeCategory = hashCat;
+      }
+      syncCategoryUi();
+      rebuildReasonOptions();
+      applyFilters();
+    })();
+  </script>
+</body>
+</html>

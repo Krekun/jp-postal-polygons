@@ -1,0 +1,874 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>全国47都道府県 郵便番号エリア地図（リリース確認）| jp-postal-polygons</title>
+  <meta name="description" content="全国47都道府県・108,732エリアの推定7桁郵便番号ポリゴンと推計人口をブラウザで確認できるインタラクティブ全国地図ビューア（非公式・CC BY 4.0）。" />
+  <link rel="canonical" href="https://postal-data.kuretan-lab.com/release.html" />
+  <meta property="og:site_name" content="jp-postal-polygons" />
+  <meta property="og:title" content="全国47都道府県 郵便番号エリア地図 | jp-postal-polygons" />
+  <meta property="og:description" content="47都道府県の推定7桁郵便番号エリア・推計人口・作成手法・信頼度・保留エリアを地図上で検索・確認できます。" />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://postal-data.kuretan-lab.com/release.html" />
+  <meta property="og:locale" content="ja_JP" />
+  <meta name="twitter:card" content="summary" />
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    crossorigin=""
+  />
+  <link rel="stylesheet" href="shared.css" />
+  <style>
+    /* Page-local layout only. Colors, typography, topbar, cards, badges, tables,
+       legends, popups and modal all come from shared.css (Semantic Color Contract). */
+    :root { --sidebar-width: 440px; }
+    .app-shell { display: flex; position: relative; }
+    .sidebar {
+      width: var(--sidebar-width); min-width: var(--sidebar-width); height: 100%;
+      background: var(--bg-card); border-right: 1px solid var(--border);
+      display: flex; flex-direction: column; z-index: 900; box-shadow: var(--shadow);
+    }
+    .sidebar-header { padding: 12px 14px; border-bottom: 1px solid var(--border); background: var(--bg-subtle); }
+    .title-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+    .title-row .btn { flex-shrink: 0; white-space: nowrap; }
+    .sidebar-title { margin: 0 0 3px; font-size: var(--fs-lg); font-weight: 800; line-height: 1.35; }
+    .sidebar-intro { margin: 0 0 6px; font-size: var(--fs-sm); color: var(--text-muted); line-height: 1.5; }
+    .sidebar-sub { margin: 0 0 8px; font-size: var(--fs-xs); color: var(--text-light); }
+    .sidebar-body { padding: 12px 14px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 12px; }
+    .sidebar .kpi-value { font-size: 15px; }
+    .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .search-actions { display: flex; gap: 6px; }
+    .search-actions .btn-primary { flex: 1; }
+    .pref-table-wrap { max-height: 220px; }
+    .map-container { flex: 1; position: relative; height: 100%; }
+    #map { width: 100%; height: 100%; background: var(--border-strong); }
+    .leaflet-container { font-family: var(--font-sans); }
+    .leaflet-popup-content { margin: 10px 12px; }
+    .pop-sub { font-size: var(--fs-xs); color: var(--text-muted); margin-top: 2px; }
+    .pop-method { margin-top: 5px; }
+    .pop-note { font-size: var(--fs-xs); color: var(--warn-text); margin-bottom: 4px; }
+    /* Quick guide modal content */
+    .modal-lead { margin: 0 0 10px; font-size: var(--fs-md); color: var(--text-muted); }
+    .guide-mini-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin: 12px 0; }
+    .guide-mini-box {
+      border: 1px solid var(--border); border-left: 4px solid var(--border-strong);
+      border-radius: var(--radius); padding: 10px 12px; background: var(--bg-subtle); font-size: var(--fs-sm);
+    }
+    .guide-mini-box strong { display: block; margin-bottom: 3px; font-size: var(--fs-md); }
+    .guide-mini-box.m-exact { border-left-color: var(--map-method-exact); }
+    .guide-mini-box.m-norm { border-left-color: var(--map-method-norm); }
+    .guide-mini-box.m-split { border-left-color: var(--map-method-split); }
+    .guide-mini-box.m-other { border-left-color: var(--map-method-other); }
+    .guide-mini-box.m-deferred { border-left: 4px dashed var(--map-def-quarantine); background: var(--deferred-bg); }
+    .swatch-inline, .guide-mini-box strong .swatch { display: inline-block; vertical-align: -2px; margin-right: 2px; }
+    .def-list { margin: 4px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 3px; }
+    .def-list li { display: flex; align-items: center; gap: 6px; }
+    .modal-notes { margin: 8px 0 14px; font-size: var(--fs-sm); color: var(--neutral-text); }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+    @media (max-width: 900px) {
+      :root { --sidebar-width: 340px; }
+    }
+  </style>
+</head>
+<body class="app-page">
+  <header class="topbar">
+    <div class="topbar-brand">
+      <span class="unofficial-tag">非公式・推定データ（CC BY 4.0 / Kuretan）</span>
+      <span class="topbar-title">jp-postal-polygons</span>
+    </div>
+    <nav class="nav-pills" aria-label="画面切替">
+      <a class="pill" href="guide.html">📖 はじめての方へ（図解）</a>
+      <a class="pill active" href="release.html" aria-current="page">🗺️ 全国地図（47都道府県）</a>
+      <a class="pill" href="unmapped.html">🔍 未解決データ一覧</a>
+      <a class="pill" href="index.html" data-local-only="true">🔬 詳細検証（東京・京都）</a>
+    </nav>
+    <div class="topbar-links" aria-label="外部リンク">
+      <a class="topbar-ext" href="https://github.com/Krekun/jp-postal-polygons" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a class="topbar-ext" href="https://github.com/Krekun/jp-postal-polygons/releases/tag/v2026.12" target="_blank" rel="noopener noreferrer">配布データ v2026.12</a>
+      <a class="topbar-ext" href="https://huggingface.co/datasets/Krekun/jp-postal-polygons" target="_blank" rel="noopener noreferrer">HF Datasets</a>
+    </div>
+  </header>
+  <div class="notice-bar">
+    <strong>空白・点線のエリアは「人口ゼロ」ではありません。</strong>
+    郵便番号 × 国勢調査 × 国交省の位置ポイントから推計した地図と人口です。自治体の合計人口と比べるときは「未配分人口」も足してください。
+  </div>
+
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <div class="title-row">
+          <div>
+            <h1 class="sidebar-title" id="titleVer">全国47都道府県 郵便番号エリア地図</h1>
+            <p class="sidebar-intro">地図上のエリアをクリックすると「どの方法で地図化したか」「推計人口」「信頼度」を確認できます。</p>
+          </div>
+          <button class="btn btn-soft btn-sm" id="openHelpBtn" type="button">📖 見方・作り方</button>
+        </div>
+        <p class="sidebar-sub" id="subMeta">dist/v2026.12/metadata.json 読込中...</p>
+        <details class="gate-compact" id="gateBanner"><summary>品質チェック読込中...</summary></details>
+      </div>
+
+      <div class="sidebar-body">
+        <div>
+          <p class="sec-label">全国サマリー（47都道府県合計／地図は下で都道府県別に表示）</p>
+          <div class="kpi-grid cols-2" id="kpiGrid"></div>
+        </div>
+
+        <div>
+          <p class="sec-label">① 都道府県を選ぶ（47都道府県 切り替え可）</p>
+          <select id="prefSelect" class="select-box"></select>
+        </div>
+
+        <div class="row-2">
+          <div>
+            <p class="sec-label">② 地図の色分け方法</p>
+            <select id="colorMode" class="select-box">
+              <option value="method" selected>作り方（名前一致 / 調整 / 点分割 / 代表番号）</option>
+              <option value="conf_loc">信頼度：場所・境界（郵便番号の確かさ）</option>
+              <option value="conf_pop">信頼度：人口推計（数値の確かさ）</option>
+              <option value="muni">市区町村ごとに色分け</option>
+              <option value="density">人口密度（人/km²）</option>
+            </select>
+          </div>
+          <div>
+            <p class="sec-label">③ 市区町村で絞込</p>
+            <select id="muniFilter" class="select-box"><option value="ALL">すべて</option></select>
+          </div>
+        </div>
+
+        <div class="row-2">
+          <input id="searchInput" class="input-box" type="search" placeholder="例: 100-0005 / 丸の内（選択中の県内）" />
+          <div class="search-actions">
+            <button id="searchBtn" class="btn btn-primary" type="button">検索</button>
+            <button id="resetBtn" class="btn" type="button">解除</button>
+          </div>
+        </div>
+
+        <div>
+          <p class="sec-label">④ 表示するレイヤ（塗りつぶし / 点線）</p>
+          <div class="seg-control" id="layerModeControl" role="group" aria-label="表示するレイヤ切替">
+            <button class="seg-btn active" type="button" data-layer-mode="both">すべて表示</button>
+            <button class="seg-btn" type="button" data-layer-mode="main">塗りつぶしのみ</button>
+            <button class="seg-btn" type="button" data-layer-mode="deferred">点線のみ</button>
+          </div>
+        </div>
+
+        <div>
+          <p class="sec-label">凡例</p>
+          <div class="legend-box" id="legendBox"></div>
+        </div>
+
+        <div>
+          <p class="sec-label">47都道府県 一覧（行クリックで地図を切替）</p>
+          <div class="table-wrap pref-table-wrap">
+            <table class="data-table compact clickable">
+              <thead>
+                <tr>
+                  <th>都道府県</th>
+                  <th class="num">エリア数</th>
+                  <th class="num" title="高層ビル・通り名型など面で表せない番号を除いた郵便番号のうち、地図化できた割合">地図化率</th>
+                  <th class="num" title="地図上のエリアに割り当てた推計人口">割当人口</th>
+                  <th class="num" title="点線エリアや2020年以降の新しい町などで、まだエリアに割り当てていない人口（無人ではありません）">未配分人口</th>
+                </tr>
+              </thead>
+              <tbody id="prefTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <footer class="sidebar-footer">
+          <div class="sidebar-footer-links">
+            <a href="https://github.com/Krekun/jp-postal-polygons" target="_blank" rel="noopener noreferrer">GitHub (MIT)</a>
+            <a href="https://github.com/Krekun/jp-postal-polygons/releases/tag/v2026.12" target="_blank" rel="noopener noreferrer">Releases v2026.12</a>
+            <a href="https://huggingface.co/datasets/Krekun/jp-postal-polygons" target="_blank" rel="noopener noreferrer">Hugging Face</a>
+          </div>
+          <div>Kuretan ｜ データ: CC BY 4.0 ｜ 非公式・推定データ（測量・配達可否等の公式用途、および国・府省等や日本郵便が作成したかのような態様での公表不可）</div>
+        </footer>
+      </div>
+    </aside>
+
+    <main class="map-container">
+      <div id="map"></div>
+      <div class="status-toast" id="statusToast">初期化中...</div>
+      <div class="error-box" id="errorBox"></div>
+    </main>
+  </div>
+
+<!-- Quick Guide Modal -->
+<div class="modal-backdrop" id="helpModal" role="dialog" aria-modal="true" aria-labelledby="helpModalTitle">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h2 id="helpModalTitle">📖 この地図の見方と「郵便番号エリア」の作り方</h2>
+      <button class="modal-close" id="closeHelpBtn" type="button">✕ 閉じる</button>
+    </div>
+    <p class="modal-lead">
+      日本には全国統一の「郵便番号ポリゴン」が存在しないため、<strong>①日本郵便の番号表・②国勢調査の町地図と人口・③国交省の番地位置ポイント</strong>を組み合わせてエリアを推計しています（※人口分割は「面積比」按分）。初期表示の色は次の「作り方」に対応しています（色はすべて正常に地図化できたエリアです。赤はエラー表示にだけ使います）：
+    </p>
+    <div class="callout callout-info" style="margin:0 0 12px;font-size:12.5px;line-height:1.6;">
+      <strong>郵便番号の基礎と実務での見方：</strong> 2020年の国勢調査人口を2026年12月版の郵便番号に合わせて推計しています。郵便番号は配達効率のための指標で民間でも広く使われており、人や配達が多い所ほど細かく、都心の高層ビルには「1階ごと」の専用番号もあります（平面図にできないため対象外 3,437件）。<br/>
+      <strong>全国人口の 99.13% を地図上のエリアに割り当てている</strong>ため、全国の傾向を見るなら塗られた区域の人口を目安にできます。ただし店舗や配送拠点の<strong>候補地をピンポイントで比べる場合は、都市部でも点線や「一部範囲のみ対応」が含まれていないか確認</strong>してください（該当時は表示人口だけでは候補地全体の人数を捉えきれません）。
+    </div>
+    <div class="guide-mini-grid">
+      <div class="guide-mini-box m-exact">
+        <strong><span class="swatch swatch-method-exact"></span> 青：名前がそのまま一致</strong>
+        <span>町名・丁目が国勢調査の地図と直接一致（複数丁目は統合）。信頼度が最も高いエリアです。</span>
+      </div>
+      <div class="guide-mini-box m-norm">
+        <strong><span class="swatch swatch-method-norm"></span> 青緑：表記調整・個別対応表</strong>
+        <span>旧字体（竈/竃）、旧学区名、平成合併前の旧町村名付き等を調整（手動検証済の個別対応表も含む）。</span>
+      </div>
+      <div class="guide-mini-box m-split">
+        <strong><span class="swatch swatch-method-split"></span> 橙（実線）：元データの細かさの差を点データで分割</strong>
+        <span>国勢調査の地図は「町・丁目」単位までしか境界がないため、郵便番号の方が細かい（番地・小字別）地域では、国交省の位置ポイントを使って一番近い番号へ境界線を推定分割（ボロノイ分割）しています。</span>
+      </div>
+      <div class="guide-mini-box m-other">
+        <strong><span class="swatch swatch-method-other"></span> 灰：安全な「その他用の予備番号（末尾0000など）」</strong>
+        <span>日本郵便が市区町村ごとに設ける「町名一覧に載っていない場所用の予備番号（以下に掲載がない場合 等）」です。同じ市区町村の他の町がすべて確定済みのときだけ安全に採用します（例：皇居外周・一円村）。</span>
+      </div>
+      <div class="guide-mini-box m-deferred">
+        <strong>点線枠：形（境界）は国勢調査の実在区域だが、郵便番号も人口も未確定（エラーではありません）</strong>
+        <ul class="def-list">
+          <li><span class="swatch swatch-def-quarantine"></span>紫点線：同じ市区町村内に「まだ場所が決まっていない別番号の町」が残っているため、余った区域を安易に予備番号（末尾0000等の「以下に掲載がない場合」）へ押し込むと、別町の番号・人口まで混ざって両方壊れるため保留・隔離</li>
+          <li><span class="swatch swatch-def-touri"></span>茶点線：京都の通り名型住所のため面分割できず保留</li>
+          <li><span class="swatch swatch-def-banchi"></span>灰点線：郵便番号の方が番地・小字単位で細かいが、分割用の位置ポイントが不足しており保留</li>
+        </ul>
+      </div>
+    </div>
+    <p class="modal-notes">
+      ※ <strong>場所・境界の信頼度</strong>（文字一致なら高、点データ線引きは中）と、<strong>人口推計の信頼度</strong>（国勢調査区域そのままなら高、面積按分は中、一部範囲のみ・秘匿は低）は分けて確認できます。<br/>
+      ※ <span class="badge badge-partial">一部範囲のみ対応</span> バッジは、その郵便番号の一部丁目・番地のみ地図化できた状態です（人口は過小値になります）。<br/>
+      ※ <strong>「未配分人口」</strong>は点線エリアや2020年以降の新設町等の人口であり、空白＝無人ではありません。
+    </p>
+    <div class="modal-actions">
+      <a class="btn btn-primary" href="guide.html">SVG図解つきの詳しいガイドを開く →</a>
+    </div>
+  </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+<script>
+(function () {
+  "use strict";
+
+  const isPublicSite = Boolean(document.querySelector('meta[name="jp-postal-site-mode"][content="public"]')) ||
+    !["127.0.0.1", "localhost", ""].includes(location.hostname);
+  if (isPublicSite) {
+    document.documentElement.classList.add("is-public-mode");
+    document.querySelectorAll("[data-local-only]").forEach((el) => {
+      el.hidden = true;
+      el.style.display = "none";
+    });
+  }
+
+  const PREF_NAMES = {
+    "01":"北海道","02":"青森県","03":"岩手県","04":"宮城県","05":"秋田県",
+    "06":"山形県","07":"福島県","08":"茨城県","09":"栃木県","10":"群馬県",
+    "11":"埼玉県","12":"千葉県","13":"東京都","14":"神奈川県","15":"新潟県",
+    "16":"富山県","17":"石川県","18":"福井県","19":"山梨県","20":"長野県",
+    "21":"岐阜県","22":"静岡県","23":"愛知県","24":"三重県","25":"滋賀県",
+    "26":"京都府","27":"大阪府","28":"兵庫県","29":"奈良県","30":"和歌山県",
+    "31":"鳥取県","32":"島根県","33":"岡山県","34":"広島県","35":"山口県",
+    "36":"徳島県","37":"香川県","38":"愛媛県","39":"高知県","40":"福岡県",
+    "41":"佐賀県","42":"長崎県","43":"熊本県","44":"大分県","45":"宮崎県",
+    "46":"鹿児島県","47":"沖縄県"
+  };
+
+  // Map colors come from shared.css (--map-* tokens = Semantic Color Contract).
+  // Fallback hexes are identical to the contract so the map stays correct even if CSS vars are unavailable.
+  const ROOT_CSS = getComputedStyle(document.documentElement);
+  const tok = (name, fallback) => (ROOT_CSS.getPropertyValue(name) || "").trim() || fallback;
+  const C = {
+    exact: tok("--map-method-exact", "#2563eb"),
+    norm: tok("--map-method-norm", "#0d9488"),
+    split: tok("--map-method-split", "#d97706"),
+    other: tok("--map-method-other", "#64748b"),
+    confHigh: tok("--map-conf-high", "#16a34a"),
+    confMed: tok("--map-conf-medium", "#d97706"),
+    confLow: tok("--map-conf-low", "#64748b"),
+    outline: tok("--map-outline", "#1e293b"),
+    defQ: tok("--map-def-quarantine", "#7c3aed"),
+    defQFill: tok("--map-def-quarantine-fill", "#a78bfa"),
+    defT: tok("--map-def-touri", "#92400e"),
+    defTFill: tok("--map-def-touri-fill", "#d6d3d1"),
+    defB: tok("--map-def-banchi", "#334155"),
+    defBFill: tok("--map-def-banchi-fill", "#cbd5e1"),
+    d1: tok("--map-density-1", "#fde725"),
+    d2: tok("--map-density-2", "#5ec962"),
+    d3: tok("--map-density-3", "#21918c"),
+    d4: tok("--map-density-4", "#3b528b"),
+    d5: tok("--map-density-5", "#440154")
+  };
+
+  // Categorical municipality palette (contract: no red/rose/pink/amber/purple/brown)
+  const PALETTE = [
+    "#2563eb","#0891b2","#059669","#65a30d","#4f46e5","#0284c7","#0d9488","#16a34a",
+    "#1d4ed8","#0e7490","#047857","#4d7c0f","#3730a3","#0369a1","#15803d"
+  ];
+
+  // Translate every technical token in dist/v2026.12 into plain Japanese
+  const MATCH_TOKEN_JA = {
+    "tier1_exact": "名前がそのまま一致",
+    "tier0_override": "個別調査による確定対応表（手動検証済）",
+    "tier2_chome_parent": "同じ町の複数丁目を1つの番号に統合",
+    "tier2_chome_expand": "番地仕様（1〜3丁目等）の自動展開",
+    "tier2_relaxed_norm": "表記ゆれ調整（旧字体・カナ・大字省略の統一）",
+    "tier2_postal_prefix_strip": "平成合併前の旧町村名つき表記の調整",
+    "tier2_group_prefix_strip": "旧学区名・街区グループ名（接頭辞）の整理",
+    "tier2_oaza_parent": "大字単位での集約対応",
+    "tier2_direction_filter": "東西南北などの区画方位による絞り込み",
+    "tier2_other_chome": "「その他」補完での残丁目まとめ",
+    "tier2_oaza_spatial": "位置ポイントで大字の対応先を特定",
+    "split_voronoi": "番地・町丁のポイントで領域を線引き分割",
+    "split_oaza_spatial": "大字内の位置ポイントで小字境界を推定分割",
+    "tier3_remainder": "代表番号（「以下に掲載がない場合」等の安全な残余）"
+  };
+
+  const GEOM_METHOD_JA = {
+    "direct": "国勢調査の小地域ポリゴンをそのまま（または統合して）使用",
+    "override_direct": "検証済み対応表に基づき国勢調査ポリゴンを使用",
+    "remainder_direct": "全町確定済みの安全な代表残余ポリゴンを使用",
+    "voronoi": "国交省「街区ポイント」を用いたボロノイ分割（一番近い点へ割当）",
+    "mlit_oaza_voronoi": "国交省「大字・町丁目ポイント」を用いたボロノイ分割",
+    "mlit_oaza_spatial_voronoi": "親大字ポリゴン内の小字ポイントによるボロノイ分割",
+    "mlit_single_postcode": "領域内の位置ポイントが単一郵便番号のみを指したため確定",
+    "single_conflict_postcode": "競合候補が実質1番号のみだったため確定",
+    "unnamed_land_remainder_fallback": "無名陸地を離島の代表番号へ安全にフォールバック"
+  };
+
+  const CONF_LOC_JA = {
+    "high": { label: "高（確定：文字・対応表で一致）", cls: "badge-conf-high" },
+    "medium": { label: "中（推定：点データ分割・空間照合）", cls: "badge-conf-medium" },
+    "low": { label: "低（参考：安全な代表番号フォールバック）", cls: "badge-conf-low" }
+  };
+
+  const CONF_POP_JA = {
+    "high": { label: "高（国勢調査区域をそのまま集計）", cls: "badge-conf-high" },
+    "medium": { label: "中（面積按分の均等割・誤差あり）", cls: "badge-conf-medium" },
+    "low": { label: "低（一部範囲のみ過小値／秘匿）", cls: "badge-conf-low" }
+  };
+
+  const GATE_LABELS = {
+    "missing_municipalities_zero": ["欠落自治体", "全1,892自治体が主出力または保留出力に含まれているか"],
+    "invalid_features_zero": ["図形エラー", "自己交差や破損したポリゴンが0件か"],
+    "same_muni_overlap_zero": ["自治体内重なり", "同じ市区町村内で郵便番号エリア同士が重なっていないか（0 m²）"],
+    "conservation_violations_zero": ["人口合計ズレ", "分割前後の人口合計が国勢調査データと完全一致しているか"],
+    "kigo_e_anomalies_zero": ["飛び地二重計上", "複数パートに分かれた小地域の人口を二重カウントしていないか"],
+    "remainder_leaked_zero": ["誤「その他」混入", "未解決の町が残る自治体で代表番号（0000番）に人口が誤混入していないか"],
+    "all_japan_resolvable_coverage": ["地図化率(解決可能)", "高層ビル・通り名等を除いた郵便番号の地図化率が基準（91.5%）以上か"]
+  };
+
+  const DEFERRED_JA = {
+    "unresolved_remainder": {
+      title: "紫点線：郵便番号も人口も確定できないため保留・隔離",
+      cls: "is-quarantine",
+      reason: "この場所の境界線（枠）自体は国勢調査に実在する区域ですが、郵便番号も人口推計も確定できません。同じ市区町村の中に「まだ場所が決まっていない別番号の町名」が残っているため、地図上で余ったこの区域を安易に「町名一覧に載っていない場所用の予備番号（末尾が0000の多い『以下に掲載がない場合』）」へ押し込んでしまうと、①本当は別番号の町に誤った番号が付く可能性があり、②無関係な別町の人口まで合算されて人口推計も壊れてしまいます。そのため主データへ混ぜず、紫点線として隔離しています（人口は「未配分人口」に集計されます）。"
+    },
+    "homonym_touri_deferred": {
+      title: "茶点線：通り名型のため保留",
+      cls: "is-touri",
+      reason: "京都市中心部などの「〇〇通△△上る」型の住所は1本の道路沿いに複数番号が並ぶため、面（小地域）で分割せず保留しています。エラーではありません。この区域の人口は「未配分人口」に集計されます。"
+    },
+    "banchi_split_unresolvable": {
+      title: "灰点線：元データの細かさの差を埋める位置ポイント不足で保留",
+      cls: "is-banchi",
+      reason: "国勢調査の地図は町単位までしか境界がなく、郵便番号の方が番地・小字単位で細かい地域ですが、切り分けるための国交省の位置ポイントが見つからないため、推測で線を引かずに保留しています。エラーではありません。この区域の人口は「未配分人口」に集計されます。"
+    }
+  };
+
+  function classifyMethodCategory(matchMethod) {
+    const tokens = String(matchMethod || "").split(";").map((s) => s.trim()).filter(Boolean);
+    if (tokens.some((t) => t === "split_voronoi" || t === "split_oaza_spatial" || t === "tier2_oaza_spatial")) {
+      return "split";
+    }
+    if (tokens.some((t) => t === "tier3_remainder")) {
+      return "other";
+    }
+    if (tokens.some((t) => t === "tier0_override" || (t.startsWith("tier2_") && t !== "tier2_chome_parent"))) {
+      return "norm";
+    }
+    return "exact";
+  }
+
+  function resolveConfidence(props) {
+    const raw = String(props.confidence_level || "").trim();
+    if (raw === "high" || raw === "medium" || raw === "low") return raw;
+    const geomTokens = new Set(String(props.geometry_method || "").split(";").map((s) => s.trim()).filter(Boolean));
+    const matchTokens = new Set(String(props.match_method || "").split(";").map((s) => s.trim()).filter(Boolean));
+    if (
+      geomTokens.has("voronoi") ||
+      geomTokens.has("mlit_oaza_voronoi") ||
+      geomTokens.has("mlit_oaza_spatial_voronoi") ||
+      geomTokens.has("mlit_single_postcode") ||
+      geomTokens.has("single_conflict_postcode") ||
+      matchTokens.has("tier2_oaza_spatial") ||
+      matchTokens.has("split_voronoi") ||
+      matchTokens.has("split_oaza_spatial")
+    ) {
+      return "medium";
+    }
+    if (geomTokens.has("unnamed_land_remainder_fallback") || matchTokens.has("tier3_remainder")) {
+      return "low";
+    }
+    return "high";
+  }
+
+  function resolvePopConfidence(props) {
+    if (props.population_est == null) {
+      return { level: "low", reason: "国勢調査で秘匿（非公表）または集計対象外" };
+    }
+    if (props.is_partial) {
+      return { level: "low", reason: "一部の丁目・番地のみ対応した過小値（全範囲ではない）" };
+    }
+    const geomTokens = new Set(String(props.geometry_method || "").split(";").map((s) => s.trim()).filter(Boolean));
+    const matchTokens = new Set(String(props.match_method || "").split(";").map((s) => s.trim()).filter(Boolean));
+    if (
+      geomTokens.has("voronoi") ||
+      geomTokens.has("mlit_oaza_voronoi") ||
+      geomTokens.has("mlit_oaza_spatial_voronoi") ||
+      matchTokens.has("split_voronoi") ||
+      matchTokens.has("split_oaza_spatial")
+    ) {
+      return { level: "medium", reason: "空間分割後に面積比で均等割（公園・山林と住宅地の偏りで誤差あり）" };
+    }
+    return { level: "high", reason: "国勢調査の小地域境界をそのまま合計（按分誤差なし）" };
+  }
+
+  function formatTokensJa(raw, dict) {
+    const tokens = String(raw || "").split(";").map((s) => s.trim()).filter(Boolean);
+    if (!tokens.length) return "-";
+    return tokens.map((t) => dict[t] || t).join(" ＋ ");
+  }
+
+  const distParam = new URLSearchParams(location.search).get("dist");
+  const defaultDistRoot = isPublicSite ? "dist/v2026.12" : "../dist/v2026.12";
+  const DIST_ROOT = distParam && /^[a-zA-Z0-9._\/-]+$/.test(distParam) ? distParam : defaultDistRoot;
+  const map = L.map("map", { preferCanvas: true }).setView([35.68, 139.76], 11);
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19,
+    attribution: "&copy; OpenStreetMap contributors"
+  }).addTo(map);
+
+  const areaGroup = L.featureGroup().addTo(map);
+  const deferredGroup = L.featureGroup().addTo(map);
+
+  let metadata = null;
+  let currentPref = "13";
+  let currentFeatures = [];
+  let currentDeferred = [];
+  let currentLayerMode = "both";
+
+  const fmtInt = (v) => Number(v || 0).toLocaleString("ja-JP");
+  const fmtDec = (v) => Number(v || 0).toLocaleString("ja-JP", { maximumFractionDigits: 1 });
+  const hashColor = (s) => {
+    let h = 0;
+    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+    return PALETTE[h % PALETTE.length];
+  };
+
+  function showError(msg) {
+    const box = document.getElementById("errorBox");
+    box.style.display = "block";
+    box.innerHTML = msg;
+  }
+
+  async function fetchGzipJson(url) {
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${url}`);
+    const buf = new Uint8Array(await resp.arrayBuffer());
+    const isGzip = buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b;
+    if (isGzip) {
+      if (typeof DecompressionStream === "undefined") {
+        throw new Error("ブラウザが DecompressionStream('gzip') に未対応です。");
+      }
+      const stream = new Blob([buf]).stream().pipeThrough(new DecompressionStream("gzip"));
+      return await new Response(stream).json();
+    }
+    return JSON.parse(new TextDecoder("utf-8").decode(buf));
+  }
+
+  function areaStyle(props) {
+    const mode = document.getElementById("colorMode").value;
+    let fill = C.exact;
+    if (mode === "muni") {
+      fill = hashColor(props.municipality_code || "");
+    } else if (mode === "conf_loc") {
+      const confLevel = resolveConfidence(props);
+      fill = confLevel === "high" ? C.confHigh : (confLevel === "medium" ? C.confMed : C.confLow);
+    } else if (mode === "conf_pop") {
+      const popConf = resolvePopConfidence(props).level;
+      fill = popConf === "high" ? C.confHigh : (popConf === "medium" ? C.confMed : C.confLow);
+    } else if (mode === "method") {
+      const cat = classifyMethodCategory(props.match_method);
+      fill = cat === "exact" ? C.exact : cat === "norm" ? C.norm : cat === "split" ? C.split : C.other;
+    } else if (mode === "density") {
+      const pop = Number(props.population_est || 0);
+      const km2 = Math.max(0.001, Number(props.area_m2 || 0) / 1e6);
+      const d = pop / km2;
+      fill = d > 15000 ? C.d5 : d > 5000 ? C.d4 : d > 1000 ? C.d3 : d > 200 ? C.d2 : C.d1;
+    }
+    return { color: C.outline, weight: 0.7, opacity: 0.65, fillColor: fill, fillOpacity: 0.48 };
+  }
+
+  // Deferred / quarantined areas: dashed, light fill, NEVER red (they are honest holds, not errors)
+  function deferredStyle(props) {
+    const tier = props.match_tier || "";
+    if (tier === "unresolved_remainder") {
+      return { color: C.defQ, weight: 1.6, dashArray: "6 4", fillColor: C.defQFill, fillOpacity: 0.30 };
+    }
+    if (tier === "homonym_touri_deferred") {
+      return { color: C.defT, weight: 1.6, dashArray: "3 3", fillColor: C.defTFill, fillOpacity: 0.30 };
+    }
+    return { color: C.defB, weight: 1.6, dashArray: "1 4", fillColor: C.defBFill, fillOpacity: 0.30 };
+  }
+
+  function renderLegend() {
+    const mode = document.getElementById("colorMode").value;
+    const box = document.getElementById("legendBox");
+    const items = [];
+    let title = "";
+    if (mode === "conf_loc") {
+      title = "場所・境界の信頼度（郵便番号の確かさ）";
+      items.push(
+        ["swatch-conf-high", "高：町名・対応表で確定一致"],
+        ["swatch-conf-medium", "中：位置ポイントによる推定分割・空間照合"],
+        ["swatch-conf-low", "低：安全な「その他用の予備番号」（末尾0000・一円村等）"]
+      );
+    } else if (mode === "conf_pop") {
+      title = "人口推計の信頼度（数値の確かさ）";
+      items.push(
+        ["swatch-conf-high", "高：国勢調査の小地域をそのまま合算（整数）"],
+        ["swatch-conf-medium", "中：空間分割後の面積比按分（住宅地と山林等の偏りで誤差）"],
+        ["swatch-conf-low", "低：一部範囲のみ（過小値）または国勢調査で秘匿"]
+      );
+    } else if (mode === "method") {
+      title = "作り方（塗りつぶし＝すべて正常に地図化済み）";
+      items.push(
+        ["swatch-method-exact", "青：名前そのまま一致 / 複数丁目の統合"],
+        ["swatch-method-norm", "青緑：表記調整（旧字体・旧町村名等）・個別対応表"],
+        ["swatch-method-split", "橙：郵便番号の方が細かい町（番地・小字別）を点データで推定分割"],
+        ["swatch-method-other", "灰：安全な「その他用の予備番号」（末尾0000等・他が全町確定済のみ）"]
+      );
+    } else if (mode === "density") {
+      title = "人口密度（薄い黄＝少ない → 濃い紺＝多い）";
+      items.push(
+        ["swatch-density-5", "15,000 人/km² 超"],
+        ["swatch-density-4", "5,000〜15,000 人/km²"],
+        ["swatch-density-3", "1,000〜5,000 人/km²"],
+        ["swatch-density-2", "200〜1,000 人/km²"],
+        ["swatch-density-1", "200 人/km² 未満 / 国勢調査で秘匿（非公表）"]
+      );
+    } else {
+      title = "市区町村ごとの色分け";
+      items.push(["swatch-palette", "自治体ごとに自動で色を割当（色そのものに意味はありません）"]);
+    }
+    const row = ([cls, lbl]) =>
+      `<div class="legend-item"><span class="swatch ${cls}"></span><span>${lbl}</span></div>`;
+    let html = "";
+    if (currentLayerMode !== "deferred") {
+      html += `<div class="legend-group-title">${title}</div>` + items.map(row).join("");
+    }
+    if (currentLayerMode !== "main") {
+      html +=
+        `<div class="legend-group-title">点線（枠は実在の区域だが番号・人口とも未確定／エラーではありません）</div>` +
+        [
+          ["swatch-def-quarantine", "点線・紫：未解決の別町が残るため予備番号（0000等）に入れず隔離"],
+          ["swatch-def-touri", "点線・茶：通り名型住所のため面で分けられず保留（京都中心部など）"],
+          ["swatch-def-banchi", "点線・灰：郵便番号が番地等で細かいが位置ポイント不足で分割保留"]
+        ].map(row).join("") +
+        `<div class="legend-note">点線エリアの人口は「未配分人口」に集計されます（無人ではありません）。全国人口の 99.13% は塗りつぶしエリアに割当済みのため全体傾向の分析にそのまま使えますが、候補地を個別に比べる際は点線の有無をご確認ください。</div>`;
+    }
+    box.innerHTML = html;
+  }
+
+  function renderMapLayers(fitBounds) {
+    areaGroup.clearLayers();
+    deferredGroup.clearLayers();
+
+    const muniVal = document.getElementById("muniFilter").value;
+    const rawQ = document.getElementById("searchInput").value.trim();
+    const digitsQ = rawQ
+      .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
+      .replace(/[-ー−―－‐‑‒–—〒\s]/g, "");
+    const showMain = currentLayerMode !== "deferred";
+    const showDef = currentLayerMode !== "main";
+
+    let filtered = [];
+    if (showMain) {
+      filtered = currentFeatures.filter((f) => {
+        const p = f.properties;
+        if (muniVal !== "ALL" && p.municipality_code !== muniVal) return false;
+        if (rawQ) {
+          const matchCode = digitsQ && p.postal_code.includes(digitsQ);
+          const matchText = (p.postal_town || "").includes(rawQ) || (p.ward_name || "").includes(rawQ);
+          if (!matchCode && !matchText) return false;
+        }
+        return true;
+      });
+
+      const gjLayer = L.geoJSON({ type: "FeatureCollection", features: filtered }, {
+        style: (feat) => areaStyle(feat.properties),
+        onEachFeature: (feat, layer) => {
+          const p = feat.properties;
+          const partialBadge = p.is_partial
+            ? `<span class="badge badge-partial" title="この郵便番号の一部丁目・番地のみ地図化できています">一部範囲のみ対応</span>`
+            : `<span class="badge badge-full">町域全体に対応</span>`;
+          const partialNote = p.is_partial
+            ? `<div class="pop-note">※同一郵便番号の別丁目・番地は未確定または点線（保留）側に含まれます。</div>`
+            : "";
+          const confLevel = resolveConfidence(p);
+          const confInfo = CONF_LOC_JA[confLevel] || { label: confLevel || "-", cls: "badge-neutral" };
+          const popConf = resolvePopConfidence(p);
+          const popConfInfo = CONF_POP_JA[popConf.level] || { label: popConf.level || "-", cls: "badge-neutral" };
+          const matchJa = formatTokensJa(p.match_method, MATCH_TOKEN_JA);
+          const geomJa = formatTokensJa(p.geometry_method, GEOM_METHOD_JA);
+          const srcPartsCode = p.source_area_count != null ? ` / <code>src_parts=${p.source_area_count}</code>` : "";
+          layer.bindPopup(
+            `<div class="pop">
+              <div class="pop-title">〒${p.postal_code} ${partialBadge}</div>
+              ${partialNote}
+              <div><b>${p.ward_name || p.municipality_code}</b> ${p.postal_town || ""}</div>
+              <div class="pop-box">
+                <div>推計人口: <b>${p.population_est != null ? fmtDec(p.population_est) + " 人" : "秘匿(非公表) / 0人"}</b> / 世帯: ${p.households_est != null ? fmtDec(p.households_est) + " 世帯" : "-"}</div>
+                <div>面積: ${fmtDec(Number(p.area_m2 || 0) / 1e6)} km² (${fmtInt(p.area_m2)} m²)</div>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:4px;margin:4px 0 6px;">
+                <div><span class="badge ${confInfo.cls}">場所・境界: ${confInfo.label}</span></div>
+                <div><span class="badge ${popConfInfo.cls}">人口推計: ${popConfInfo.label}</span><div class="pop-sub" style="margin-top:2px;">※ ${popConf.reason}</div></div>
+              </div>
+              <div class="pop-method"><b>作り方:</b> ${matchJa}</div>
+              <div class="pop-sub"><b>境界:</b> ${geomJa}</div>
+              <details class="dev-details">
+                <summary>開発者向け詳細コード</summary>
+                <div><code>muni=${p.municipality_code}</code> / <code>match=${p.match_method}</code><br/><code>geom=${p.geometry_method}</code>${srcPartsCode}</div>
+              </details>
+            </div>`
+          );
+        }
+      });
+      gjLayer.addTo(areaGroup);
+    }
+
+    let defFiltered = [];
+    if (showDef) {
+      defFiltered = currentDeferred.filter((f) => {
+        const p = f.properties;
+        if (muniVal !== "ALL" && p.municipality_code !== muniVal) return false;
+        if (rawQ) {
+          const matchCode = digitsQ && (p.conflict_postcodes || "").includes(digitsQ);
+          const matchText = (p.s_name || "").includes(rawQ) || (p.ward_name || "").includes(rawQ);
+          if (!matchCode && !matchText) return false;
+        }
+        return true;
+      });
+      L.geoJSON({ type: "FeatureCollection", features: defFiltered }, {
+        style: (feat) => deferredStyle(feat.properties),
+        onEachFeature: (feat, layer) => {
+          const p = feat.properties;
+          const info = DEFERRED_JA[p.match_tier] || { title: p.match_tier || "保留・隔離エリア", cls: "is-banchi", reason: p.match_rule || "" };
+          layer.bindPopup(
+            `<div class="pop">
+              <div class="pop-title ${info.cls}">${info.title}</div>
+              <div><b>${p.ward_name || p.municipality_code}</b> ${p.s_name || "(無名区域)"}</div>
+              <div class="pop-box is-deferred">${info.reason}</div>
+              <div>関連候補 / 仮郵便番号: <code>${p.conflict_postcodes || "-"}</code></div>
+              <div>面積: ${fmtInt(p.area_m2)} m²</div>
+              <details class="dev-details">
+                <summary>開発者向け詳細コード</summary>
+                <div><code>tier=${p.match_tier}</code> / <code>key_code=${p.key_code}</code></div>
+              </details>
+            </div>`
+          );
+        }
+      }).addTo(deferredGroup);
+    }
+
+    const prefLabel = `${currentPref} ${PREF_NAMES[currentPref] || ""}`.trim();
+    if (rawQ && filtered.length === 0 && defFiltered.length === 0) {
+      document.getElementById("statusToast").textContent =
+        `該当なし: 「${rawQ}」に一致するエリアは ${PREF_NAMES[currentPref] || currentPref} 内に見つかりませんでした（「解除」で戻ります）`;
+    } else if (currentLayerMode === "deferred") {
+      document.getElementById("statusToast").textContent = defFiltered.length
+        ? `${prefLabel}: 点線（保留・隔離）のみ表示 ${fmtInt(defFiltered.length)}件`
+        : `${prefLabel}: 表示対象の点線（保留・隔離）エリアはありません`;
+    } else if (currentLayerMode === "main") {
+      document.getElementById("statusToast").textContent =
+        `${prefLabel}: 塗りつぶしエリアのみ表示 ${fmtInt(filtered.length)}件`;
+    } else {
+      document.getElementById("statusToast").textContent =
+        `${prefLabel}: 塗りつぶしエリア ${fmtInt(filtered.length)}件 / 点線（保留・隔離） ${fmtInt(defFiltered.length)}件`;
+    }
+
+    if (fitBounds) {
+      const b = currentLayerMode === "deferred" ? deferredGroup.getBounds() : areaGroup.getBounds();
+      if (b.isValid()) {
+        map.fitBounds(b, { padding: [20, 20] });
+      } else {
+        const db = deferredGroup.getBounds();
+        if (db.isValid()) map.fitBounds(db, { padding: [20, 20] });
+      }
+    }
+    renderLegend();
+  }
+
+  async function loadPrefecture(prefCode) {
+    currentPref = prefCode;
+    document.getElementById("prefSelect").value = prefCode;
+    document.getElementById("searchInput").value = "";
+    document.querySelectorAll("#prefTableBody tr").forEach((tr) => {
+      const isAct = tr.dataset.pref === prefCode;
+      tr.classList.toggle("is-active", isAct);
+      if (isAct) {
+        // Scroll only the table box (scrollIntoView would also scroll the whole sidebar and hide the KPIs)
+        const wrap = tr.closest(".pref-table-wrap");
+        if (wrap) {
+          const wr = wrap.getBoundingClientRect();
+          const r = tr.getBoundingClientRect();
+          if (r.top < wr.top + 28 || r.bottom > wr.bottom) {
+            wrap.scrollTop += (r.top - wr.top) - wrap.clientHeight / 2;
+          }
+        }
+      }
+    });
+    document.getElementById("statusToast").textContent = `${prefCode} ${PREF_NAMES[prefCode] || ""} を読込中...`;
+    document.getElementById("errorBox").style.display = "none";
+
+    try {
+      const [mainGz, defGz] = await Promise.all([
+        fetchGzipJson(`${DIST_ROOT}/geojson/${prefCode}.geojson.gz`),
+        fetchGzipJson(`${DIST_ROOT}/deferred_geojson/${prefCode}.geojson.gz`).catch(() => ({ features: [] }))
+      ]);
+      currentFeatures = mainGz.features || [];
+      currentDeferred = defGz.features || [];
+
+      const munis = new Map();
+      currentFeatures.forEach((f) => {
+        const c = f.properties.municipality_code;
+        if (c && !munis.has(c)) munis.set(c, f.properties.ward_name || c);
+      });
+      currentDeferred.forEach((f) => {
+        const c = f.properties.municipality_code;
+        if (c && !munis.has(c)) {
+          munis.set(c, `${f.properties.ward_name || c}（全件隔離）`);
+        }
+      });
+
+      const muniSel = document.getElementById("muniFilter");
+      muniSel.innerHTML = `<option value="ALL">すべて (${munis.size}自治体)</option>` +
+        Array.from(munis.entries()).sort((a, b) => a[0].localeCompare(b[0]))
+          .map(([c, n]) => `<option value="${c}">${c} ${n}</option>`).join("");
+
+      renderMapLayers(true);
+    } catch (err) {
+      const hint = isPublicSite
+        ? "通信環境をご確認のうえ、ページを再読み込みしてください。"
+        : "ローカルHTTPサーバー経由（<code>http://127.0.0.1:8765/viewer/release.html</code>）で開いてください。";
+      showError(`読み込み失敗 (${prefCode}): ${err.message}<br>${hint}`);
+    }
+  }
+
+  async function init() {
+    const modal = document.getElementById("helpModal");
+    document.getElementById("openHelpBtn").addEventListener("click", () => modal.classList.add("open"));
+    document.getElementById("closeHelpBtn").addEventListener("click", () => modal.classList.remove("open"));
+    modal.addEventListener("click", (e) => { if (e.target === modal) modal.classList.remove("open"); });
+
+    if (location.protocol === "file:") {
+      showError("<code>file://</code> 直開きではブラウザ制約により圧縮地図を取得できません。<br><code>uv run python -m http.server 8765 --bind 127.0.0.1</code> を起動し <code>http://127.0.0.1:8765/viewer/release.html</code> を開いてください。");
+      return;
+    }
+    try {
+      const resp = await fetch(`${DIST_ROOT}/metadata.json`);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      metadata = await resp.json();
+
+      const pop = metadata.population || {};
+      const counts = metadata.counts || {};
+      const gate = metadata.quality_gate || {};
+      const prefRows = metadata.prefecture_summary || [];
+
+      document.getElementById("titleVer").textContent = `全国47都道府県 郵便番号エリア地図 (${metadata.dataset_version || "v2026.12"})`;
+      document.getElementById("subMeta").textContent =
+        `日本郵便 ${metadata.sources?.postal_version || "-"} / 国勢調査 ${metadata.sources?.estat_year || 2020} / GEOS ${metadata.build?.geos_version || ""}`;
+
+      const gateEl = document.getElementById("gateBanner");
+      gateEl.className = "gate-compact " + (gate.passed ? "pass" : "fail");
+      gateEl.open = !gate.passed;
+      const gateEntries = Object.entries(gate.checks || {});
+      const gateFailN = gateEntries.filter(([, info]) => !info.passed).length;
+      const chips = gateEntries.map(([k, info]) => {
+        const cls = info.passed ? "ok" : "ng";
+        const mark = info.passed ? "✓" : "✗";
+        const [jaLabel, jaTip] = GATE_LABELS[k] || [k, ""];
+        const rawVal = typeof info.actual === "object" ? `${info.actual.features}件` : (k === "all_japan_resolvable_coverage" ? `${info.actual}%` : info.actual);
+        return `<span class="gate-chip ${cls}" title="${jaTip}（内部キー: ${k}, 基準: ${info.threshold}）">${mark} ${jaLabel}: ${rawVal}</span>`;
+      }).join("");
+      gateEl.innerHTML = `<summary>${gate.passed ? `✓ 品質チェック ${gateEntries.length}/${gateEntries.length} 合格` : `✗ 品質チェック ${gateFailN}項目 不合格（要修正）`} <span class="gate-hint">${gate.passed ? "（詳細を表示）" : ""}</span></summary><div class="gate-chips">${chips}</div>`;
+
+      const conservationOk = Number(pop.conservation_violations || 0) === 0;
+      const kpis = [
+        ["is-info", "地図化できた郵便番号エリア", fmtInt(counts.areas_count) + " 件", `うち一部範囲のみ: ${fmtInt(counts.partial_area_count)} 件（別表候補リンク: ${fmtInt(counts.postcode_candidates_count)}件）`],
+        ["is-deferred", "保留・隔離エリア（点線）", fmtInt(counts.deferred_count) + " 件", `誤混入防止の隔離・京都の通り名型・位置ポイント不足の合計（エラーではありません）`],
+        [conservationOk ? "is-ok" : "is-danger", "エリア割当済の推計人口", fmtDec(pop.total_allocated_population) + " 人",
+          conservationOk ? `人口合計のズレ: 0 件（元の国勢調査と完全一致）` : `人口合計のズレ: ${fmtInt(pop.conservation_violations)} 件（要修正）`],
+        ["is-neutral", "まだエリアに割り当てていない人口（未配分）", fmtDec(pop.total_unallocated_population) + " 人", `無人ではありません。うち誤混入防止の隔離: ${fmtDec(pop.quarantined_remainder_population)} 人`]
+      ];
+      document.getElementById("kpiGrid").innerHTML = kpis.map(([cls, t, v, s]) =>
+        `<div class="kpi-card ${cls}"><div class="kpi-title">${t}</div><div class="kpi-value">${v}</div><div class="kpi-sub">${s}</div></div>`
+      ).join("");
+
+      const prefSel = document.getElementById("prefSelect");
+      prefSel.innerHTML = prefRows.map((p) =>
+        `<option value="${p.pref_code}">${p.pref_code} ${PREF_NAMES[p.pref_code] || ""} (${fmtInt(p.postal_area_count)}エリア / 地図化率 ${p.resolvable_coverage_pct}%)</option>`
+      ).join("");
+
+      const tbody = document.getElementById("prefTableBody");
+      tbody.innerHTML = prefRows.map((p) =>
+        `<tr class="clickable-row" data-pref="${p.pref_code}">
+          <td>${p.pref_code} ${PREF_NAMES[p.pref_code] || ""}</td>
+          <td class="num">${fmtInt(p.postal_area_count)}</td>
+          <td class="num">${p.resolvable_coverage_pct.toFixed(2)}%</td>
+          <td class="num">${fmtInt(Math.round(p.allocated_population || 0))}</td>
+          <td class="num">${fmtInt(Math.round(p.unallocated_population || 0))}</td>
+        </tr>`
+      ).join("");
+
+      tbody.querySelectorAll("tr").forEach((tr) => {
+        tr.addEventListener("click", () => loadPrefecture(tr.dataset.pref));
+      });
+      prefSel.addEventListener("change", () => loadPrefecture(prefSel.value));
+      document.getElementById("colorMode").addEventListener("change", () => renderMapLayers(false));
+      document.getElementById("muniFilter").addEventListener("change", () => renderMapLayers(true));
+      document.querySelectorAll("#layerModeControl .seg-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          currentLayerMode = btn.dataset.layerMode || "both";
+          document.querySelectorAll("#layerModeControl .seg-btn").forEach((b) => {
+            b.classList.toggle("active", b === btn);
+          });
+          renderMapLayers(currentLayerMode === "deferred");
+        });
+      });
+      document.getElementById("searchBtn").addEventListener("click", () => renderMapLayers(true));
+      document.getElementById("searchInput").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") renderMapLayers(true);
+      });
+      document.getElementById("resetBtn").addEventListener("click", () => {
+        document.getElementById("searchInput").value = "";
+        document.getElementById("muniFilter").value = "ALL";
+        renderMapLayers(true);
+      });
+
+      const defaultPref = prefRows.some((p) => p.pref_code === "13") ? "13" : (prefRows[0]?.pref_code || "01");
+      await loadPrefecture(defaultPref);
+    } catch (err) {
+      const hint = isPublicSite
+        ? "<br>一時的な通信エラーの可能性があります。しばらく待って再読み込みしてください。"
+        : "<br>ローカルHTTPサーバー経由で開き、<code>dist/v2026.12/metadata.json</code> が存在するか確認してください。";
+      showError(`metadata.json の読み込みに失敗しました: ${err.message}${hint}`);
+    }
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>

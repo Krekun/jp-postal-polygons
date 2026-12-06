@@ -1,0 +1,57 @@
+# Data License (CC BY 4.0) / データライセンス（CC BY 4.0）
+
+Copyright (c) 2026 Kuretan
+
+## 1. License Declaration / 適用ライセンスの宣言
+
+All generated data artifacts produced by **jp-postal-polygons** — including but not limited to estimated 7-digit postal code boundary polygons (`areas.geojson`, `split_voronoi.geojson`, `deferred_areas.geojson`, `split_block_points.geojson`, GeoParquet / GeoJSON / PMTiles distributions), crosswalk and status tables (`crosswalk.csv`, `postal_status.csv`, `postal_census_crosswalk.parquet`, `crosswalk.parquet`, `postal_status.parquet`, `deferred_areas.parquet`), basic population and household estimates (`population_est`, `households_est`, density metrics), and quality/accuracy reports (`metrics.json`, `accuracy_report.md`, `banchi_split_examples.*`, `diff_report.md`) — are licensed under the **Creative Commons Attribution 4.0 International (CC BY 4.0)** license.
+
+- License summary: https://creativecommons.org/licenses/by/4.0/
+- Full legal code: https://creativecommons.org/licenses/by/4.0/legalcode
+
+Source code, scripts, and configuration files in this repository are licensed separately under the **MIT License** (see [LICENSE](LICENSE)). Third-party software and dictionary notices are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+**jp-postal-polygons** によって生成されるすべてのデータ成果物（推定7桁郵便番号境界ポリゴン、Crosswalk・ステータス表、面積按分による基本人口・世帯数推計値、品質・精度レポート等）は、**クリエイティブ・コモンズ 表示 4.0 国際（CC BY 4.0）** ライセンスの下で提供されます。
+本リポジトリのプログラムコード等は別個に **MIT License**（[LICENSE](LICENSE)）が適用されます。
+
+---
+
+## 2. Primary Data Sources & Required Notices / 一次データ出典・加工表示・免責事項
+
+The generated data artifacts are secondary/derived works created by deterministically joining, transforming, and processing the following three primary data sources (detailed in [docs/SOURCES.md](docs/SOURCES.md)):
+
+1. **総務省統計局 e-Stat「令和2年（2020年）国勢調査 小地域（町丁・字等別）境界データ」（調査 ID: `A002005212020`）**
+   - 政府標準利用規約（第2.0版）/ 公共データ利用規約（第1.0版）に基づき利用。
+2. **国土交通省（MLIT）「街区レベル位置参照情報（`20.0a`）」および「大字・町丁目レベル位置参照情報（`19.0b`）」**
+   - 位置参照情報ダウンロードサービス利用約款 / 公共データ利用規約（第1.0版）に基づき利用。
+3. **日本郵便株式会社「住所の郵便番号データ（`utf_ken_all.zip`）」**
+   - 日本郵便株式会社は郵便番号データについて著作権を主張していません。
+
+### Required Notices, Statutory Restrictions, and Fitness-for-Use Warnings / 必須の出典表示・法令上の制限・用途上の注意
+
+The generated data artifacts themselves are offered under **CC BY 4.0** without adding license-level use restrictions beyond CC BY 4.0. In accordance with **CC BY 4.0 attribution/modification requirements**, **independently applicable Japanese statutory/source terms** (Survey Act & government/MLIT/e-Stat terms), and **data-accuracy fitness-for-use limitations**, users redistributing or adapting these artifacts **MUST** preserve attribution and notice of modification (including the unofficial/estimated status) and heed the following notices:
+
+1. **Non-official estimated data / 公式境界・公式統計ではないこと**:
+   - The data consists of **estimated postal code areas** and **area-weighted basic estimates** derived from census small-area boundaries, block/oaza reference points, and postal code tables. They are **NOT** official postal code boundaries of Japan Post Co., Ltd., nor official statistical boundaries/aggregates of the Statistics Bureau of Japan or the Ministry of Land, Infrastructure, Transport and Tourism (MLIT).
+2. **Fitness-for-use warning: legal, official, and postal-delivery reliance / 法的・公式用途・配達判定には不適（精度上の注意）**:
+   - Because these boundaries and population figures are area-estimated secondary data rather than authoritative determinations, they are **NOT suitable** for postal delivery routing/determination, contracts, real-estate registration, taxation, administrative disposition, or any other legal or official purposes.
+3. **Statutory prohibition on public surveying use (Survey Act & MLIT Terms) / 公共測量等の測量用途への使用不可（測量法・MLIT利用約款）**:
+   - Under Japan's Survey Act (測量法) and MLIT Location Reference Information terms, do **NOT** use the underlying MLIT-derived positional artifacts for public surveying (公共測量) or surveying applications requiring statutory positional accuracy.
+4. **Prohibition on false impression of government authorship / 国・府省作成と誤認させる態様での公表禁止**:
+   - Under e-Stat / MLIT source terms, do **NOT** publish or present these artifacts or derivative works in any manner that implies or misleads users into believing they were created or endorsed by the Government of Japan, any ministry/agency (総務省・国土交通省等), or Japan Post Co., Ltd.
+
+---
+
+## 3. Attribution & Modification Statement Templates / 出典・加工表示テンプレート
+
+### 日本語テンプレート
+
+> 本データ（または本サービス）は、Kuretan が公開する「jp-postal-polygons」（CC BY 4.0: https://creativecommons.org/licenses/by/4.0/ ）を利用（または加工）して作成しています。
+> 本データの原典には、総務省統計局「令和2年（2020年）国勢調査 小地域（町丁・字等別）境界データ（A002005212020）」、国土交通省「街区レベル位置参照情報（20.0a）」および「大字・町丁目レベル位置参照情報（19.0b）」、ならびに日本郵便株式会社「住所の郵便番号データ（utf_ken_all.zip）」が含まれており、jp-postal-polygons において座標変換・ポリゴン結合・ボロノイ分割・面積按分等の加工を行って作成されています。
+> 本データは推定された二次データであり、日本郵便株式会社・総務省・国土交通省の公式境界または公式統計ではありません。郵便配達判定、契約・登記・課税等の法的・公式用途には適さず、測量法に基づく公共測量等の測量用途には使用できません。また、国・府省等が作成したかのような態様で公表することはできません。
+
+### English Template
+
+> This work uses (or is adapted from) "jp-postal-polygons" by Kuretan, licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/).
+> The dataset was created by transforming and combining the 2020 Population Census Small Area Boundary Data (Survey ID: A002005212020, Statistics Bureau of Japan / e-Stat), the Block-Level (20.0a) and Oaza/Chome-Level (19.0b) Location Reference Information (Ministry of Land, Infrastructure, Transport and Tourism, MLIT), and Japan Post's Postal Code Data (utf_ken_all.zip) via coordinate transformation, polygon union, Voronoi tessellation, and area-weighted estimation.
+> These are unofficial estimated secondary data and NOT official boundaries or statistics of Japan Post, the Statistics Bureau of Japan, or MLIT. They are unsuitable for postal delivery determination or legal/official purposes (contracts, registration, taxation), must NOT be used for surveying/public surveying under the Survey Act, and must NOT be presented as having been created by the Japanese government or its ministries.

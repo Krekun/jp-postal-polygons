@@ -1,0 +1,14 @@
+municipality,key_code,source_name,postal_code,postal_town,reason,source_url,census_year
+15103,15103018001,礎町通一ノ町,9518055,礎町通,MLIT20aで他町点混入のない礎町通一・二・三・六ノ町の4区画を「礎町通」へ限定採用（四・五ノ町は除外）,https://www.city.niigata.lg.jp/shisei/gaiyo/profile/00_01jinkou/kihon_kujinko/jyuukimachir08.files/260930machijinkou.pdf#page=7,2020
+15103,15103018002,礎町通二ノ町,9518055,礎町通,MLIT20aで他町点混入のない礎町通一・二・三・六ノ町の4区画を「礎町通」へ限定採用（四・五ノ町は除外）,https://www.city.niigata.lg.jp/shisei/gaiyo/profile/00_01jinkou/kihon_kujinko/jyuukimachir08.files/260930machijinkou.pdf#page=7,2020
+15103,15103018003,礎町通三ノ町,9518055,礎町通,MLIT20aで他町点混入のない礎町通一・二・三・六ノ町の4区画を「礎町通」へ限定採用（四・五ノ町は除外）,https://www.city.niigata.lg.jp/shisei/gaiyo/profile/00_01jinkou/kihon_kujinko/jyuukimachir08.files/260930machijinkou.pdf#page=7,2020
+15103,15103018006,礎町通六ノ町,9518055,礎町通,MLIT20aで他町点混入のない礎町通一・二・三・六ノ町の4区画を「礎町通」へ限定採用（四・五ノ町は除外）,https://www.city.niigata.lg.jp/shisei/gaiyo/profile/00_01jinkou/kihon_kujinko/jyuukimachir08.files/260930machijinkou.pdf#page=8,2020
+15202,152025540,新道,9402502,寺泊,e-Stat「新道」は旧寺泊町域(寺泊新道・〒940-2502)の小字で隣接する寺泊各町と同一郵便番号区域,https://www.city.nagaoka.niigata.jp/kurashi/cate08/syusyu_tr/teradomari-si.html,2020
+15210,152100020,下条栄町,9498603,下条,e-Stat「下条栄町」は下条地区(〒949-8603)に属しe-Stat上に単独「下条」ポリゴンがないため対応,https://www.city.tokamachi.lg.jp/material/files/group/4/01_machiaza_tokamachi.pdf#page=2,2020
+15210,152100540,岩瀬子,9480212,岩瀬,e-Stat十干サフィックス「岩瀬子」と日本郵便「岩瀬」の1対1対応（19b一致・競合なし）,https://www.city.tokamachi.lg.jp/material/files/group/4/02_machiaza_kawanishi.pdf#page=1,2020
+15210,152100570,田戸辛,9480215,田戸,e-Stat十干サフィックス「田戸辛」と日本郵便「田戸」の1対1対応（19b一致・競合なし）,https://www.city.tokamachi.lg.jp/material/files/group/4/02_machiaza_kawanishi.pdf#page=1,2020
+15222,152220860,大字七カ所新田,9430865,七ケ所新田,カタカナ大文字「カ」・小文字「ケ」表記揺れ(大字七カ所新田↔七ケ所新田),https://www.city.joetsu.niigata.jp/uploaded/attachment/200820.pdf#page=1,2020
+15222,152222450,大字五カ所新田,9430842,五ケ所新田,カタカナ大文字「カ」・小文字「ケ」表記揺れ(大字五カ所新田↔五ケ所新田),https://www.city.joetsu.niigata.jp/uploaded/attachment/200820.pdf#page=1,2020
+15222,15222556001,頸城区手島両毛,9420204,頸城区両毛,e-Stat「頸城区手島両毛」は郵便番号上の独立町域「頸城区両毛」(旧大字手島内小字)に対応(親大字誤認を補正),https://www.city.joetsu.niigata.jp/uploaded/attachment/283566.pdf#page=4,2020
+15222,15222556002,頸城区手島畑ケ崎,9420211,頸城区畑ケ崎,e-Stat「頸城区手島畑ケ崎」は郵便番号上の独立町域「頸城区畑ケ崎」(旧大字手島内小字)に対応(親大字誤認を補正),https://www.city.joetsu.niigata.jp/uploaded/attachment/283566.pdf#page=4,2020
+15222,15222556003,頸城区手島中島,9420213,頸城区中島,e-Stat「頸城区手島中島」は郵便番号上の独立町域「頸城区中島」(旧大字手島内小字)に対応(親大字誤認を補正),https://www.city.joetsu.niigata.jp/uploaded/attachment/283566.pdf#page=4,2020

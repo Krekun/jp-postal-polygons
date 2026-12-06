@@ -1,0 +1,7 @@
+municipality,key_code,source_name,postal_code,postal_town,reason,source_url,census_year
+02205,02205051001,大字新宮字岡田,0370081,新宮,e-Stat「大字新宮字岡田/字松元」がMLIT20a「大字新宮」小字点と一致し「新宮」へN対1対応,https://www.city.goshogawara.lg.jp/jouhou/toukei/files/202301-town.pdf#page=1,2020
+02205,02205051002,大字新宮字松元,0370081,新宮,e-Stat「大字新宮字岡田/字松元」がMLIT20a「大字新宮」小字点と一致し「新宮」へN対1対応,https://www.city.goshogawara.lg.jp/jouhou/toukei/files/202301-town.pdf#page=1,2020
+02307,02307001035,字平舘長屋形,0301402,平舘,競合枝町域を含まない平舘の安全4小地域のみ日本郵便「平舘」へ限定採用（石崎館長屋形は除外）,https://www.town.sotogahama.lg.jp/kurashi/sumai/juusho_hyouki.html,2020
+02307,02307001039,字平舘石浜尻高川,0301402,平舘,競合枝町域を含まない平舘の安全4小地域のみ日本郵便「平舘」へ限定採用（石崎館長屋形は除外）,https://www.town.sotogahama.lg.jp/kurashi/sumai/juusho_hyouki.html,2020
+02307,02307001043,字平舘門の沢,0301402,平舘,競合枝町域を含まない平舘の安全4小地域のみ日本郵便「平舘」へ限定採用（石崎館長屋形は除外）,https://www.town.sotogahama.lg.jp/kurashi/sumai/juusho_hyouki.html,2020
+02307,02307001044,字平舘後田,0301402,平舘,競合枝町域を含まない平舘の安全4小地域のみ日本郵便「平舘」へ限定採用（石崎館長屋形は除外）,https://www.town.sotogahama.lg.jp/kurashi/sumai/juusho_hyouki.html,2020

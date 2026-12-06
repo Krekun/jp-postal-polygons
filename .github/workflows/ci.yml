@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Python dependencies
+        run: uv sync --frozen
+
+      - name: Ruff lint
+        run: uvx ruff check .
+
+      - name: Ruff format check
+        run: uvx ruff format --check .
+
+      - name: Type check (ty)
+        run: uvx ty check
+
+      - name: Run pytest
+        run: uv run pytest -v
+
+      - name: Check viewer JavaScript syntax
+        run: |
+          node --check viewer/unmapped_data.js
+          node -e '
+          const fs = require("fs");
+          const vm = require("vm");
+          for (const file of ["viewer/guide.html", "viewer/release.html", "viewer/unmapped.html", "viewer/index.html"]) {
+            const html = fs.readFileSync(file, "utf8");
+            let idx = 0;
+            for (const match of html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)) {
+              new vm.Script(match[1], { filename: `${file}#script${idx++}` });
+            }
+            if (idx === 0) {
+              throw new Error(`No inline <script> found in ${file}`);
+            }
+            console.log(`JS syntax OK: ${file} (${idx} inline script(s))`);
+          }
+          '
+
+      - name: Repository hygiene and override conflict check
+        run: |
+          set -euo pipefail
+          for required in LICENSE LICENSE-DATA docs/SOURCES.md THIRD_PARTY_NOTICES.md data/manifest.json; do
+            if [ ! -f "$required" ]; then
+              echo "ERROR: Missing required file: $required"
+              exit 1
+            fi
+          done
+
+          tracked="$(git ls-files -- docs/HANDOFF.md docs/history docs/archive docs/release-prep-plan-v2026.12.md data/override_sources check.ipynb documents dist output data/raw scripts/unmapped_audit_summary.json)"
+          if [ -n "$tracked" ]; then
+            echo "ERROR: Forbidden internal files are tracked in git:"
+            echo "$tracked"
+            exit 1
+          fi
+
+          uv run python -c "
+          from pathlib import Path
+          from jp_postal_polygons.match import load_overrides
+
+          paths = sorted(Path('config/overrides').glob('*.csv'))
+          assert paths, 'No override CSV files found under config/overrides/'
+          overrides = load_overrides(paths)
+          print(f'Verified {len(overrides)} override entries across {len(paths)} CSV files with 0 conflicts.')
+          "

@@ -1,0 +1,1672 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>詳細検証（東京・京都） 推定7桁郵便番号エリア ビューア | jp-postal-polygons</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    crossorigin=""
+  />
+  <link rel="stylesheet" href="shared.css" />
+  <style>
+    /* Page-specific layout only. Colors/typography/cards/badges/legends come from shared.css. */
+    :root {
+      --sidebar-width: 372px;
+    }
+
+    .app-shell {
+      display: flex;
+      width: 100%;
+      position: relative;
+    }
+
+    .sidebar {
+      width: var(--sidebar-width);
+      min-width: var(--sidebar-width);
+      height: 100%;
+      background: var(--bg-card);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      z-index: 1000;
+      box-shadow: var(--shadow);
+      transition: margin-left 0.22s ease;
+    }
+
+    .app-shell.sidebar-collapsed .sidebar {
+      margin-left: calc(var(--sidebar-width) * -1);
+    }
+
+    .sidebar-header {
+      padding: 14px 16px 12px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-subtle);
+    }
+
+    .header-top {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-bottom: 6px;
+    }
+
+    .sidebar-title {
+      margin: 0;
+      font-size: var(--fs-lg);
+      line-height: 1.4;
+      font-weight: 800;
+    }
+
+    .sidebar-subtitle {
+      margin: 4px 0 0;
+      font-size: var(--fs-xs);
+      color: var(--text-light);
+      line-height: 1.45;
+    }
+
+    .sidebar-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px 16px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .control-block {
+      border-top: 1px solid var(--border);
+      padding-top: 12px;
+    }
+
+    .sec-label { display: block; }
+
+    .mode-group {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
+    }
+    .mode-option { position: relative; }
+    .mode-option input { position: absolute; opacity: 0; pointer-events: none; }
+    .mode-option label {
+      display: block;
+      text-align: center;
+      padding: 8px;
+      font-size: var(--fs-sm);
+      font-weight: 700;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius);
+      background: #ffffff;
+      color: var(--text-muted);
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .mode-option input:checked + label {
+      background: var(--primary-bg);
+      border-color: var(--primary);
+      color: var(--primary);
+      box-shadow: inset 0 0 0 1px var(--primary);
+    }
+    .mode-option input:focus-visible + label { outline: 2px solid rgba(37, 99, 235, 0.35); }
+
+    .toggle-stack { display: flex; flex-direction: column; gap: 6px; }
+    .toggle-row { align-items: center; }
+    .toggle-row .swatch, .toggle-row .swatch-point { margin-left: auto; }
+
+    .zoom-buttons { display: flex; flex-direction: column; gap: 6px; }
+    .zoom-buttons .btn { justify-content: flex-start; text-align: left; }
+    .btn-quick {
+      border-left: 4px solid var(--map-method-split);
+      justify-content: space-between !important;
+      gap: 8px;
+    }
+    .btn-quick.touri-btn { border-left: 4px dashed var(--map-def-touri); }
+    .btn-quick.quarantine-btn { border-left: 4px dashed var(--map-def-quarantine); }
+    .btn-quick .tag {
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 1px 7px;
+      border-radius: var(--radius-pill);
+      flex-shrink: 0;
+      background: var(--warn-bg);
+      color: var(--warn-text);
+      border: 1px solid var(--warn-border);
+    }
+    .btn-quick.touri-btn .tag {
+      background: var(--map-def-touri-swatch);
+      color: var(--map-def-touri);
+      border: 1px dashed var(--map-def-touri);
+    }
+    .btn-quick.quarantine-btn .tag {
+      background: var(--deferred-bg);
+      color: var(--deferred-text);
+      border: 1px dashed var(--map-def-quarantine);
+    }
+
+    .search-row { display: flex; gap: 6px; margin-bottom: 6px; }
+    .search-actions { display: flex; gap: 6px; margin-bottom: 8px; }
+    .search-actions .btn { flex: 1; }
+    .search-status {
+      font-size: var(--fs-xs);
+      color: var(--text-muted);
+      margin-bottom: 10px;
+      min-height: 16px;
+    }
+    /* "No match" is not an error: caution (amber), never red */
+    .search-status.no-match { color: var(--warn); font-weight: 700; }
+
+    .legend-grid-ward {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 4px 8px;
+      max-height: 220px;
+      overflow-y: auto;
+      font-size: var(--fs-xs);
+    }
+    .legend-subblock {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+    }
+    /* Split pieces = normal result: solid amber with a solid dark outline (dashed is reserved for deferred) */
+    .swatch-split-piece { background: var(--map-method-split); border: 2px solid var(--map-outline); }
+    .swatch-search-hit { background: #facc15; border: 2px solid #111827; }
+
+    .map-container {
+      flex: 1;
+      position: relative;
+      height: 100%;
+      min-width: 0;
+    }
+    #map { width: 100%; height: 100%; background: #e2e8f0; }
+
+    .sidebar-toggle {
+      position: absolute;
+      top: 12px;
+      left: 12px;
+      z-index: 1001;
+      font-size: var(--fs-sm);
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.14);
+    }
+
+    .error-box code { background: rgba(153, 27, 27, 0.08); }
+
+    .pop-table {
+      border-collapse: collapse;
+      width: 100%;
+      font-size: var(--fs-sm);
+      margin-top: 4px;
+    }
+    .pop-table th, .pop-table td {
+      text-align: left;
+      padding: 4px 6px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    .pop-table th { color: var(--text-muted); font-weight: 700; white-space: nowrap; width: 96px; }
+    .pop-title.is-split { color: var(--map-method-split); }
+
+    .leaflet-tooltip { font-size: var(--fs-sm); font-weight: 600; padding: 4px 8px; }
+    .leaflet-popup-content { margin: 12px 14px; }
+
+    @media (max-width: 768px) {
+      :root { --sidebar-width: 310px; }
+      .sidebar { position: absolute; left: 0; top: 0; bottom: 0; }
+      .sidebar-header { padding-top: 52px; }
+    }
+  </style>
+</head>
+<body class="app-page">
+  <header class="topbar">
+    <div class="topbar-brand">
+      <span class="unofficial-tag">非公式・推定データ（CC BY 4.0 / Kuretan）</span>
+      <span class="topbar-title">jp-postal-polygons</span>
+    </div>
+    <nav class="nav-pills" aria-label="画面切替">
+      <a class="pill" href="guide.html">📖 はじめての方へ（図解）</a>
+      <a class="pill" href="release.html">🗺️ 全国地図（47都道府県）</a>
+      <a class="pill" href="unmapped.html">🔍 未解決データ一覧</a>
+      <a class="pill active" href="index.html" aria-current="page">🔬 詳細検証（東京・京都）</a>
+    </nav>
+  </header>
+  <div class="notice-bar">
+    この画面は開発途中の地域別データを細かく確かめるための検証用です。地図の空白や点線のエリアは「人がいない」という意味ではありません（郵便番号を1つに決められず保留している場所です）。
+  </div>
+
+  <div class="app-shell" id="appShell">
+    <aside class="sidebar" id="sidebar" aria-label="コントロールパネル">
+      <div class="sidebar-header">
+        <div class="header-top">
+          <span class="badge badge-info" id="regionBadge" title="いま表示している地域">-</span>
+          <span class="badge badge-neutral" title="地域ごとに作成した検証用データ（全国版は「全国地図」ページ）">検証用データ</span>
+        </div>
+        <h1 class="sidebar-title" id="sidebarTitle">推定7桁郵便番号エリア ビューア</h1>
+        <p class="sidebar-subtitle">
+          国勢調査2020の小地域 × 日本郵便の郵便番号データ × 国交省の位置ポイント（番地の代表点）を組み合わせて推定しています。
+        </p>
+      </div>
+
+      <div class="sidebar-body">
+        <section>
+          <label class="sec-label" for="regionSelect">表示する地域</label>
+          <select id="regionSelect" class="select-box" aria-label="表示地域を選択">
+            <option value="">読み込み中...</option>
+          </select>
+        </section>
+
+        <section class="control-block">
+          <h2 class="sec-label">この地域の主な指標</h2>
+          <div class="kpi-grid cols-2">
+            <div class="kpi-card is-info" title="この地域で地図エリアを作れた郵便番号の数">
+              <div class="kpi-title">作成できた郵便番号エリア</div>
+              <div class="kpi-value" id="kpiPolygons">-</div>
+              <div class="kpi-sub" id="kpiPolygonsSub">-</div>
+            </div>
+            <div class="kpi-card is-info" title="高層ビルの階ごとの番号など、仕組み上地図にできないものを除いた地図化率">
+              <div class="kpi-title">地図化率（解決可能分）</div>
+              <div class="kpi-value" id="kpiResolvableCoverage">-</div>
+              <div class="kpi-sub" id="kpiNonBuildingCoverage">高層ビル除く: -</div>
+            </div>
+            <div class="kpi-card is-info span-all" title="位置ポイントで線引き分割したエリアについて、各ポイントが正しい郵便番号側のエリアに入っている割合（分割の正確さの検証）">
+              <div class="kpi-title">線引き分割の正確さ（位置ポイントが正しいエリアに入る割合）</div>
+              <div class="kpi-value" id="kpiSplitAccuracy">-</div>
+              <div class="kpi-sub" id="kpiSplitDetail">-</div>
+            </div>
+            <div class="kpi-card is-deferred span-all" title="郵便番号を1つに決められないため、地図に塗らず点線で示しているエリア（エラーではありません）">
+              <div class="kpi-title">保留エリア（点線で表示・エラーではありません）</div>
+              <div class="kpi-value" id="kpiDeferred">-</div>
+              <div class="kpi-sub" id="kpiDeferredSub">-</div>
+            </div>
+          </div>
+        </section>
+
+        <section class="control-block">
+          <h2 class="sec-label">色分けの方法</h2>
+          <div class="mode-group">
+            <div class="mode-option">
+              <input type="radio" name="colorMode" id="modeMuni" value="muni" checked />
+              <label for="modeMuni">市区町村ごと</label>
+            </div>
+            <div class="mode-option">
+              <input type="radio" name="colorMode" id="modeTier" value="tier" />
+              <label for="modeTier">照合方法ごと</label>
+            </div>
+          </div>
+        </section>
+
+        <section class="control-block">
+          <h2 class="sec-label">重ねて表示するもの</h2>
+          <div class="toggle-stack">
+            <label class="toggle-row" id="toggleSplitRow" for="toggleSplit">
+              <input type="checkbox" id="toggleSplit" checked />
+              <span id="toggleSplitLabel">線引き分割したエリアを表示</span>
+              <span class="swatch swatch-split-piece" aria-hidden="true"></span>
+            </label>
+            <label class="toggle-row" id="toggleBlockPointsRow" for="toggleBlockPoints">
+              <input type="checkbox" id="toggleBlockPoints" checked />
+              <span id="toggleBlockPointsLabel">位置ポイント（番地の代表点）を表示</span>
+              <span class="swatch-point" aria-hidden="true"></span>
+            </label>
+            <label class="toggle-row" id="toggleDeferredRow" for="toggleDeferred">
+              <input type="checkbox" id="toggleDeferred" checked />
+              <span id="toggleDeferredLabel">保留エリア（点線）を表示</span>
+              <span class="swatch swatch-def-quarantine" aria-hidden="true"></span>
+            </label>
+          </div>
+        </section>
+
+        <section class="control-block">
+          <h2 class="sec-label">見どころへ移動（クイックズーム）</h2>
+          <div class="zoom-buttons" id="quickZoomButtons">
+            <button type="button" class="btn" id="zoomAll">全体を表示</button>
+          </div>
+        </section>
+
+        <section class="control-block">
+          <h2 class="sec-label">検索・市区町村の絞り込み</h2>
+          <div class="search-row">
+            <input
+              type="text"
+              id="searchInput"
+              class="input-text"
+              placeholder="郵便番号（7桁・先頭だけでも可）または町名"
+              aria-label="郵便番号または町名を検索"
+            />
+          </div>
+          <div class="search-actions">
+            <button type="button" class="btn btn-primary" id="searchBtn">検索</button>
+            <button type="button" class="btn" id="resetBtn">リセット</button>
+          </div>
+          <div class="search-status" id="searchStatus" aria-live="polite"></div>
+
+          <label class="sec-label" for="muniSelect" style="margin-top: 4px;">市区町村で絞り込み</label>
+          <select id="muniSelect" class="select-box">
+            <option value="ALL">すべて</option>
+          </select>
+        </section>
+
+        <section class="control-block">
+          <h2 class="sec-label">凡例（色と線の意味）</h2>
+          <div id="legendContent" class="legend-box"></div>
+        </section>
+      </div>
+    </aside>
+
+    <main class="map-container">
+      <button type="button" class="btn sidebar-toggle" id="sidebarToggle" aria-expanded="true">
+        ◀ パネルを隠す
+      </button>
+      <div class="error-box" id="errorBanner" role="alert"></div>
+      <div id="map"></div>
+    </main>
+  </div>
+
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    crossorigin=""
+  ></script>
+  <script>
+    (function () {
+      "use strict";
+
+      // Colors follow viewer/shared.css (Semantic Color Contract). No red/rose/pink in any
+      // normal-result palette: red is reserved for real errors only.
+      // Municipality colors (categorical palette; no red/rose/pink/amber/purple/brown)
+      const PALETTE = [
+        "#2563eb", "#0891b2", "#059669", "#65a30d", "#4f46e5",
+        "#0284c7", "#0d9488", "#16a34a", "#1d4ed8", "#0e7490",
+        "#047857", "#4d7c0f", "#3730a3", "#0369a1", "#15803d",
+      ];
+
+      // Adjacent split pieces of one town (amber first, no red)
+      const SPLIT_PALETTE = [
+        "#d97706", "#0284c7", "#65a30d", "#4f46e5",
+        "#0d9488", "#ca8a04", "#1d4ed8", "#059669",
+      ];
+      const SPLIT_FALLBACK_COLOR = "#d97706";
+
+      // Deferred / quarantined areas: dashed outline + light fill (NOT errors, never red)
+      const DEFERRED_STYLES = {
+        quarantine: { stroke: "#7c3aed", fill: "#a78bfa", dash: "6 4", strong: "#5b21b6" },
+        touri: { stroke: "#92400e", fill: "#d6d3d1", dash: "3 3", strong: "#78350f" },
+        banchi: { stroke: "#334155", fill: "#cbd5e1", dash: "1 4", strong: "#0f172a" },
+      };
+
+      const DEFERRED_JA = {
+        quarantine: {
+          short: "隔離（誤混入防止）",
+          legend: "点線・紫：誤混入防止の隔離",
+          title: "疑義残余の隔離（誤混入防止）",
+          reason: "この市区町村にはまだ個別に紐づいていない町名があるため、「以下に掲載がない場合（0000番）」に人口を混ぜないよう意図的に隔離しています。",
+        },
+        touri: {
+          short: "通り名型の保留",
+          legend: "点線・茶：通り名型の保留",
+          title: "通り名型のため保留（境界を引けない）",
+          reason: "京都市中心部などの「〇〇通△△上る」型の住所は1本の道路沿いに複数の番号が並ぶため、面（エリア）で分割せず保留しています。",
+        },
+        banchi: {
+          short: "ポイント不足の保留",
+          legend: "点線・灰：位置ポイント不足で分割保留",
+          title: "番地・小字で分割できないため保留",
+          reason: "1つの町の中に複数の郵便番号がありますが、境界を引くための国交省の位置ポイントが足りず、自動分割を保留しています。",
+        },
+      };
+
+      // Per-token match colors ("照合方法ごと" mode). Families follow the 4 method fills:
+      // exact=blue, norm=teal/green, split=amber, other=slate. Labels match release.html.
+      const TIER_DEFINITIONS = [
+        { key: "tier1_exact", family: "exact", label: "名前がそのまま一致", color: "#2563eb" },
+        { key: "tier2_chome_parent", family: "exact", label: "同じ町の複数丁目を1つの番号に統合", color: "#1d4ed8" },
+        { key: "tier0_override", family: "norm", label: "個別調査による確定対応表（手動検証済）", color: "#0f766e" },
+        { key: "tier2_chome_expand", family: "norm", label: "丁目の範囲（1〜3丁目等）の自動展開", color: "#0d9488" },
+        { key: "tier2_relaxed_norm", family: "norm", label: "表記ゆれ調整（旧字体・カナ・大字省略の統一）", color: "#14b8a6" },
+        { key: "tier2_postal_prefix_strip", family: "norm", label: "平成合併前の旧町村名つき表記の調整", color: "#0891b2" },
+        { key: "tier2_group_prefix_strip", family: "norm", label: "旧学区名・街区グループ名（接頭辞）の整理", color: "#0e7490" },
+        { key: "tier2_oaza_parent", family: "norm", label: "大字単位での集約対応", color: "#059669" },
+        { key: "tier2_direction_filter", family: "norm", label: "東西南北などの区画方位による絞り込み", color: "#047857" },
+        { key: "tier2_other_chome", family: "norm", label: "「その他」補完での残丁目まとめ", color: "#10b981" },
+        { key: "split_voronoi", family: "split", label: "番地・町丁のポイントで領域を線引き分割", color: "#d97706" },
+        { key: "split_oaza_spatial", family: "split", label: "大字内の位置ポイントで小字境界を推定分割", color: "#b45309" },
+        { key: "tier2_oaza_spatial", family: "split", label: "位置ポイントで大字の対応先を特定", color: "#f59e0b" },
+        { key: "tier3_remainder", family: "other", label: "代表番号（「以下に掲載がない場合」等の安全な残余）", color: "#64748b" },
+      ];
+
+      const TIER_FAMILY_JA = {
+        exact: "青系：名前がそのまま一致",
+        norm: "青緑系：表記調整・対応表",
+        split: "橙系：位置ポイントで線引き",
+        other: "灰：安全な代表番号",
+      };
+
+      const TIER_LABEL_MAP = {};
+      TIER_DEFINITIONS.forEach((t) => {
+        TIER_LABEL_MAP[t.key] = t.label;
+      });
+
+      function tierTokensJa(matchTier) {
+        const parts = String(matchTier || "").split(";").map((x) => x.trim()).filter(Boolean);
+        if (parts.length === 0) return "-";
+        return parts.map((p) => TIER_LABEL_MAP[p] || p).join(" ＋ ");
+      }
+
+      const SPLIT_METHOD_JA = {
+        voronoi: "国交省の位置ポイントで線引き分割（一番近いポイントの郵便番号へ割当）",
+        mlit_single_postcode: "区域内の位置ポイントがすべて同じ郵便番号を指したため確定",
+      };
+
+      const TIER_COLOR_MAP = {};
+      TIER_DEFINITIONS.forEach((t) => {
+        TIER_COLOR_MAP[t.key] = t.color;
+      });
+
+      const state = {
+        regions: [],
+        currentRegionId: "",
+        areasData: null,
+        deferredData: null,
+        splitData: null,
+        blockPointsData: null,
+        metricsData: null,
+        municipalities: [],
+        muniColors: {},
+        splitPostcodeColors: {},
+        colorMode: "muni",
+        showSplit: true,
+        showBlockPoints: true,
+        showDeferred: true,
+        selectedMuni: "ALL",
+        searchQuery: "",
+        matchedAreaKeys: new Set(),
+        matchedDeferredKeys: new Set(),
+        matchedSplitKeys: new Set(),
+        selectedLayer: null,
+        loadToken: 0,
+      };
+
+      const appShell = document.getElementById("appShell");
+      const sidebarToggle = document.getElementById("sidebarToggle");
+      const errorBanner = document.getElementById("errorBanner");
+      const regionSelect = document.getElementById("regionSelect");
+      const regionBadge = document.getElementById("regionBadge");
+      const sidebarTitle = document.getElementById("sidebarTitle");
+      const muniSelect = document.getElementById("muniSelect");
+      const searchInput = document.getElementById("searchInput");
+      const searchStatus = document.getElementById("searchStatus");
+      const legendContent = document.getElementById("legendContent");
+      const quickZoomButtons = document.getElementById("quickZoomButtons");
+      const toggleSplit = document.getElementById("toggleSplit");
+      const toggleSplitRow = document.getElementById("toggleSplitRow");
+      const toggleSplitLabel = document.getElementById("toggleSplitLabel");
+      const toggleBlockPoints = document.getElementById("toggleBlockPoints");
+      const toggleBlockPointsRow = document.getElementById("toggleBlockPointsRow");
+      const toggleBlockPointsLabel = document.getElementById("toggleBlockPointsLabel");
+      const toggleDeferred = document.getElementById("toggleDeferred");
+      const toggleDeferredRow = document.getElementById("toggleDeferredRow");
+      const toggleDeferredLabel = document.getElementById("toggleDeferredLabel");
+
+      sidebarToggle.addEventListener("click", () => {
+        const collapsed = appShell.classList.toggle("sidebar-collapsed");
+        sidebarToggle.textContent = collapsed ? "▶ パネルを開く" : "◀ パネルを隠す";
+        sidebarToggle.setAttribute("aria-expanded", String(!collapsed));
+        setTimeout(() => {
+          if (map) map.invalidateSize();
+        }, 240);
+      });
+
+      function showError(htmlMessage) {
+        errorBanner.innerHTML = htmlMessage;
+        errorBanner.style.display = "block";
+      }
+
+      function clearError() {
+        errorBanner.innerHTML = "";
+        errorBanner.style.display = "none";
+      }
+
+      if (typeof L === "undefined") {
+        showError(
+          "Leaflet ライブラリの読み込みに失敗しました。インターネット接続または CDN（unpkg.com）へのアクセスを確認してください。"
+        );
+        return;
+      }
+
+      const map = L.map("map", {
+        center: [35.6895, 139.752],
+        zoom: 11,
+        preferCanvas: true,
+        zoomControl: false,
+      });
+
+      L.control.zoom({ position: "topright" }).addTo(map);
+
+      L.tileLayer("https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png", {
+        attribution:
+          "国土地理院（淡色地図） / e-Stat 2020年国勢調査（小地域）加工 / MLIT 位置参照情報 / 日本郵便 utf_ken_all",
+        maxZoom: 18,
+        minZoom: 5,
+      }).addTo(map);
+
+      let areasLayer = null;
+      let deferredLayer = null;
+      let splitLayer = null;
+      let blockPointsLayer = null;
+
+      function escapeHtml(value) {
+        return String(value ?? "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function formatPostcode(code) {
+        const s = String(code || "");
+        if (/^\d{7}$/.test(s)) {
+          return `〒${s.slice(0, 3)}-${s.slice(3)} (${s})`;
+        }
+        return s;
+      }
+
+      function formatAreaM2(val) {
+        if (typeof val !== "number" || Number.isNaN(val)) return "-";
+        return `${val.toLocaleString("ja-JP", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} m²`;
+      }
+
+      function hashCodeColor(code) {
+        const str = String(code || "");
+        let hash = 0;
+        for (let i = 0; i < str.length; i += 1) {
+          hash = (hash * 31 + str.charCodeAt(i)) >>> 0;
+        }
+        return PALETTE[hash % PALETTE.length];
+      }
+
+      function areaFeatureKey(props) {
+        return `${props.municipality}::${props.postcode}`;
+      }
+
+      function deferredFeatureKey(props) {
+        return `${props.municipality}::${props.key_code}`;
+      }
+
+      function splitFeatureKey(props) {
+        return `${props.municipality}::${props.s_name}::${props.postcode}`;
+      }
+
+      function deferredKind(props) {
+        const tier = String((props && (props.match_tier || props.defer_reason || props.status)) || "");
+        if (tier === "homonym_touri_deferred") return "touri";
+        if (tier === "unresolved_remainder") return "quarantine";
+        return "banchi";
+      }
+
+      function isHomonymTouri(props) {
+        return deferredKind(props) === "touri";
+      }
+
+      function resolveTierColor(matchTier) {
+        const raw = String(matchTier || "");
+        if (TIER_COLOR_MAP[raw]) return TIER_COLOR_MAP[raw];
+        const parts = raw.split(";").map((s) => s.trim()).filter(Boolean);
+        for (const p of parts) {
+          if (TIER_COLOR_MAP[p]) return TIER_COLOR_MAP[p];
+        }
+        return "#64748b";
+      }
+
+      function getAreaBaseColor(props) {
+        if (state.colorMode === "muni") {
+          return state.muniColors[props.municipality] || hashCodeColor(props.municipality);
+        }
+        return resolveTierColor(props.match_tier);
+      }
+
+      function getSplitPostcodeColor(postcode) {
+        return state.splitPostcodeColors[postcode] || SPLIT_FALLBACK_COLOR;
+      }
+
+      function hasAnySearchMatch() {
+        return state.searchQuery.length > 0;
+      }
+
+      function styleAreaFeature(feature) {
+        const props = feature.properties || {};
+        const key = areaFeatureKey(props);
+        const isMatched = state.matchedAreaKeys.has(key);
+        const hasActiveSearch = hasAnySearchMatch();
+        const fillColor = getAreaBaseColor(props);
+
+        if (isMatched) {
+          return {
+            color: "#111827",
+            weight: 3,
+            opacity: 1,
+            fillColor: "#facc15",
+            fillOpacity: 0.65,
+          };
+        }
+
+        return {
+          color: "#ffffff",
+          weight: hasActiveSearch ? 0.6 : 1,
+          opacity: hasActiveSearch ? 0.35 : 0.85,
+          fillColor,
+          fillOpacity: hasActiveSearch ? 0.14 : 0.44,
+        };
+      }
+
+      // Deferred = dashed outline + light fill in purple / brown / slate (never red: not an error)
+      function styleDeferredFeature(feature) {
+        const props = feature.properties || {};
+        const key = deferredFeatureKey(props);
+        const isMatched = state.matchedDeferredKeys.has(key);
+        const ds = DEFERRED_STYLES[deferredKind(props)];
+
+        if (isMatched) {
+          return {
+            color: ds.strong,
+            weight: 3,
+            dashArray: ds.dash,
+            opacity: 1,
+            fillColor: "#facc15",
+            fillOpacity: 0.55,
+          };
+        }
+
+        return {
+          color: ds.stroke,
+          weight: 1.6,
+          dashArray: ds.dash,
+          opacity: 0.95,
+          fillColor: ds.fill,
+          fillOpacity: 0.3,
+        };
+      }
+
+      // Split pieces are a normal (resolved) result: solid fill + solid dark outline.
+      function styleSplitFeature(feature) {
+        const props = feature.properties || {};
+        const key = splitFeatureKey(props);
+        const isMatched = state.matchedSplitKeys.has(key);
+        const splitColor = getSplitPostcodeColor(props.postcode);
+        const hasActiveSearch = hasAnySearchMatch();
+
+        if (isMatched) {
+          return {
+            color: "#111827",
+            weight: 4,
+            opacity: 1,
+            fillColor: "#facc15",
+            fillOpacity: 0.72,
+          };
+        }
+
+        return {
+          color: "#1e293b",
+          weight: 2,
+          opacity: 0.95,
+          fillColor: splitColor,
+          fillOpacity: hasActiveSearch ? 0.26 : 0.54,
+        };
+      }
+
+      function highlightClickedLayer(layer) {
+        clearSelectedHighlight();
+        state.selectedLayer = layer;
+        if (typeof layer.setStyle === "function") {
+          layer.setStyle({
+            color: "#0f172a",
+            weight: 3.8,
+            opacity: 1,
+            fillOpacity: 0.72,
+          });
+        }
+        if (!L.Browser.ie && !L.Browser.opera && !L.Browser.edge && typeof layer.bringToFront === "function") {
+          layer.bringToFront();
+        }
+        if (blockPointsLayer) {
+          blockPointsLayer.bringToFront();
+        }
+      }
+
+      function clearSelectedHighlight() {
+        if (!state.selectedLayer) return;
+        const prev = state.selectedLayer;
+        state.selectedLayer = null;
+        if (areasLayer && areasLayer.hasLayer(prev)) {
+          areasLayer.resetStyle(prev);
+        } else if (deferredLayer && deferredLayer.hasLayer(prev)) {
+          deferredLayer.resetStyle(prev);
+        } else if (splitLayer && splitLayer.hasLayer(prev)) {
+          splitLayer.resetStyle(prev);
+        }
+      }
+
+      function devDetails(rows) {
+        const body = rows
+          .map(([k, v]) => `<div><code>${escapeHtml(k)}</code>: <code>${escapeHtml(v ?? "-")}</code></div>`)
+          .join("");
+        return `<details class="dev-details"><summary>開発者向け詳細コード</summary>${body}</details>`;
+      }
+
+      function buildAreaPopupHtml(props) {
+        const statusJa = props.status === "estimated_split_merged"
+          ? "推定（線引き分割したエリアを統合）"
+          : "推定";
+        return `
+          <div class="pop">
+            <div class="pop-title">${escapeHtml(formatPostcode(props.postcode))}</div>
+            <table class="pop-table">
+              <tr><th>市区町村</th><td>${escapeHtml(props.ward_name)} (${escapeHtml(props.municipality)})</td></tr>
+              <tr><th>町域名</th><td>${escapeHtml(props.postal_town || "-")}</td></tr>
+              <tr><th>照合方法</th><td>${escapeHtml(tierTokensJa(props.match_tier))}</td></tr>
+              <tr><th>元の区域数</th><td>${escapeHtml(props.source_parts ?? "-")}（国勢調査の小地域をいくつ合わせたか）</td></tr>
+              <tr><th>状態</th><td>${escapeHtml(statusJa)}</td></tr>
+            </table>
+            ${devDetails([["match_tier", props.match_tier], ["source_parts", props.source_parts], ["status", props.status]])}
+          </div>
+        `;
+      }
+
+      function buildDeferredPopupHtml(props) {
+        const kind = deferredKind(props);
+        const ja = DEFERRED_JA[kind];
+        const codes = String(props.conflict_postcodes || "")
+          .split(";")
+          .filter(Boolean)
+          .map((c) => escapeHtml(formatPostcode(c)))
+          .join("<br>");
+
+        return `
+          <div class="pop">
+            <div class="pop-title is-${kind}">${escapeHtml(props.s_name)}（${escapeHtml(ja.short)}）</div>
+            <div class="pop-box is-deferred"><strong>${escapeHtml(ja.title)}</strong><br>${escapeHtml(ja.reason)}<br><span class="muted">※エラーではありません。この区域の人口はどの郵便番号にも配分していません。</span></div>
+            <table class="pop-table">
+              <tr><th>区域名</th><td>${escapeHtml(props.s_name)}（国勢調査の小地域）</td></tr>
+              <tr><th>市区町村</th><td>${escapeHtml(props.ward_name)} (${escapeHtml(props.municipality)})</td></tr>
+              <tr><th>候補の郵便番号</th><td>${codes || "-"}</td></tr>
+            </table>
+            ${devDetails([["KEY_CODE", props.key_code], ["status", props.status || props.match_tier], ["conflict_postcodes", props.conflict_postcodes]])}
+          </div>
+        `;
+      }
+
+      function buildSplitPopupHtml(props) {
+        const methodLabel = SPLIT_METHOD_JA[props.split_method] || SPLIT_METHOD_JA.voronoi;
+        const goApproxText = props.has_go_level_approx
+          ? "あり（号・枝番までは区別できないため、番地単位で割り当てています）"
+          : "なし";
+
+        return `
+          <div class="pop">
+            <div class="pop-title is-split">${escapeHtml(formatPostcode(props.postcode))} — ${escapeHtml(props.s_name)}</div>
+            <table class="pop-table">
+              <tr><th>市区町村</th><td>${escapeHtml(props.ward_name)} (${escapeHtml(props.municipality)})</td></tr>
+              <tr><th>町域名</th><td>${escapeHtml(props.postal_town || "-")}</td></tr>
+              <tr><th>分割方法</th><td>${escapeHtml(methodLabel)}</td></tr>
+              <tr><th>面積</th><td>${escapeHtml(formatAreaM2(props.area_m2))}</td></tr>
+              <tr><th>使ったポイント</th><td>${escapeHtml(props.point_count)} 点</td></tr>
+              <tr><th>号レベルの近似</th><td>${goApproxText}</td></tr>
+            </table>
+            ${devDetails([["split_method", props.split_method], ["area_m2", props.area_m2], ["point_count", props.point_count], ["has_go_level_approx", String(!!props.has_go_level_approx)]])}
+          </div>
+        `;
+      }
+
+      function buildBlockPointPopupHtml(props) {
+        const goApproxText = props.has_go_level_approx
+          ? "あり（号・枝番レベルは近似）"
+          : "なし";
+        return `
+          <div class="pop">
+            <div class="pop-title">${escapeHtml(props.town_norm || "")} ${escapeHtml(props.ban_raw || props.ban)}</div>
+            <table class="pop-table">
+              <tr><th>市区町村</th><td>${escapeHtml(props.ward_name)} (${escapeHtml(props.municipality)})</td></tr>
+              <tr><th>町名</th><td>${escapeHtml(props.town_norm || "-")}</td></tr>
+              <tr><th>番地</th><td>${escapeHtml(props.ban)}番（元の表記: ${escapeHtml(props.ban_raw || "-")}）</td></tr>
+              <tr><th>割り当てた番号</th><td>${escapeHtml(formatPostcode(props.postcode))}</td></tr>
+              <tr><th>号レベルの近似</th><td>${goApproxText}</td></tr>
+            </table>
+            ${devDetails([["town_norm", props.town_norm], ["ban", props.ban], ["postcode", props.postcode], ["has_go_level_approx", String(!!props.has_go_level_approx)]])}
+          </div>
+        `;
+      }
+
+      function buildMunicipalityDirectory() {
+        const byMuni = (state.metricsData && state.metricsData.by_municipality) || {};
+        const codeMap = new Map();
+
+        Object.keys(byMuni)
+          .sort()
+          .forEach((code) => {
+            codeMap.set(code, (byMuni[code] && byMuni[code].ward_name) || code);
+          });
+
+        if (codeMap.size === 0 && state.areasData && Array.isArray(state.areasData.features)) {
+          state.areasData.features.forEach((f) => {
+            const props = f.properties || {};
+            if (props.municipality && !codeMap.has(props.municipality)) {
+              codeMap.set(props.municipality, props.ward_name || props.municipality);
+            }
+          });
+        }
+
+        const sortedCodes = Array.from(codeMap.keys()).sort();
+        state.municipalities = sortedCodes.map((code) => [code, codeMap.get(code) || code]);
+        state.muniColors = {};
+        sortedCodes.forEach((code, idx) => {
+          state.muniColors[code] = PALETTE[idx % PALETTE.length];
+        });
+
+        muniSelect.innerHTML = "";
+        const allOpt = document.createElement("option");
+        allOpt.value = "ALL";
+        allOpt.textContent = `すべて（${sortedCodes.length}市区町村）`;
+        muniSelect.appendChild(allOpt);
+
+        state.municipalities.forEach(([code, name]) => {
+          const opt = document.createElement("option");
+          opt.value = code;
+          opt.textContent = `${code} ${name}`;
+          muniSelect.appendChild(opt);
+        });
+        state.selectedMuni = "ALL";
+        muniSelect.value = "ALL";
+      }
+
+      function buildSplitPostcodePalette() {
+        const codes = new Set();
+        if (state.splitData && Array.isArray(state.splitData.features)) {
+          state.splitData.features.forEach((f) => {
+            const pc = f.properties && f.properties.postcode;
+            if (pc) codes.add(pc);
+          });
+        }
+        if (state.blockPointsData && Array.isArray(state.blockPointsData.features)) {
+          state.blockPointsData.features.forEach((f) => {
+            const pc = f.properties && f.properties.postcode;
+            if (pc) codes.add(pc);
+          });
+        }
+        const sorted = Array.from(codes).sort();
+        state.splitPostcodeColors = {};
+        sorted.forEach((pc, idx) => {
+          state.splitPostcodeColors[pc] = SPLIT_PALETTE[idx % SPLIT_PALETTE.length];
+        });
+      }
+
+      function updateLayerControlLabels() {
+        const splitFeatures = (state.splitData && state.splitData.features) || [];
+        const pointFeatures = (state.blockPointsData && state.blockPointsData.features) || [];
+        const deferredFeatures = (state.deferredData && state.deferredData.features) || [];
+
+        toggleSplitLabel.textContent = `線引き分割したエリアを表示（${splitFeatures.length}片）`;
+        toggleSplit.disabled = splitFeatures.length === 0;
+        toggleSplitRow.classList.toggle("is-disabled", splitFeatures.length === 0);
+
+        toggleBlockPointsLabel.textContent = `位置ポイント（番地の代表点）を表示（${pointFeatures.length}点）`;
+        toggleBlockPoints.disabled = pointFeatures.length === 0;
+        toggleBlockPointsRow.classList.toggle("is-disabled", pointFeatures.length === 0);
+
+        toggleDeferredLabel.textContent = `保留エリア（点線）を表示（${deferredFeatures.length}件）`;
+        toggleDeferred.disabled = deferredFeatures.length === 0;
+        toggleDeferredRow.classList.toggle("is-disabled", deferredFeatures.length === 0);
+      }
+
+      function renderQuickZoomButtons() {
+        quickZoomButtons.innerHTML = "";
+
+        const allBtn = document.createElement("button");
+        allBtn.type = "button";
+        allBtn.className = "btn";
+        allBtn.textContent = "全体を表示";
+        allBtn.addEventListener("click", () => {
+          state.selectedMuni = "ALL";
+          muniSelect.value = "ALL";
+          resetSearch();
+          renderLayers(true);
+        });
+        quickZoomButtons.appendChild(allBtn);
+
+        const splitFeatures = (state.splitData && state.splitData.features) || [];
+        const uniqueSplits = [];
+        const seenSplitKeys = new Set();
+        splitFeatures.forEach((f) => {
+          const props = f.properties || {};
+          const muni = props.municipality || "";
+          const ward = props.ward_name || muni;
+          const townNorm = props.town_norm || props.s_name || "";
+          const key = `${muni}::${townNorm}`;
+          if (!townNorm || seenSplitKeys.has(key)) return;
+          seenSplitKeys.add(key);
+          uniqueSplits.push({ muni, ward, townNorm });
+        });
+
+        uniqueSplits.slice(0, 6).forEach(({ muni, ward, townNorm }) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "btn btn-quick";
+          btn.title = "位置ポイントで線引き分割した町へ移動します";
+          const shortWard = ward.replace(/^京都市/, "").replace(/区$/, "");
+          btn.innerHTML = `
+            <span>${escapeHtml(shortWard ? `${shortWard}・${townNorm}` : townNorm)}</span>
+            <span class="tag">線引き分割</span>
+          `;
+          btn.addEventListener("click", () => zoomToSplitTown(muni, townNorm));
+          quickZoomButtons.appendChild(btn);
+        });
+
+        const deferredFeatures = (state.deferredData && state.deferredData.features) || [];
+        const touriCount = deferredFeatures.filter((f) => isHomonymTouri(f.properties)).length;
+        if (touriCount > 0) {
+          const touriBtn = document.createElement("button");
+          touriBtn.type = "button";
+          touriBtn.className = "btn btn-quick touri-btn";
+          touriBtn.title = DEFERRED_JA.touri.reason;
+          touriBtn.innerHTML = `
+            <span>通り名型の保留エリアへ移動</span>
+            <span class="tag">${touriCount}件</span>
+          `;
+          touriBtn.addEventListener("click", zoomToTouriDeferred);
+          quickZoomButtons.appendChild(touriBtn);
+        }
+        const quarantineCount = deferredFeatures.filter((f) => deferredKind(f.properties) === "quarantine").length;
+        if (quarantineCount > 0) {
+          const qBtn = document.createElement("button");
+          qBtn.type = "button";
+          qBtn.className = "btn btn-quick quarantine-btn";
+          qBtn.title = DEFERRED_JA.quarantine.reason;
+          qBtn.innerHTML = `
+            <span>誤混入防止の隔離エリアへ移動</span>
+            <span class="tag">${quarantineCount}件</span>
+          `;
+          qBtn.addEventListener("click", () => zoomToDeferredKind("quarantine"));
+          quickZoomButtons.appendChild(qBtn);
+        }
+      }
+
+      function zoomToSplitTown(municipality, townNorm) {
+        if (!state.showSplit) {
+          state.showSplit = true;
+          toggleSplit.checked = true;
+        }
+        if (state.selectedMuni !== "ALL") {
+          state.selectedMuni = "ALL";
+          muniSelect.value = "ALL";
+        }
+        resetSearch();
+        renderLayers(false);
+
+        const targetBounds = L.latLngBounds([]);
+        let firstLayer = null;
+        if (splitLayer) {
+          splitLayer.eachLayer((layer) => {
+            const props = (layer.feature && layer.feature.properties) || {};
+            const propTown = props.town_norm || props.s_name || "";
+            if (props.municipality === municipality && propTown === townNorm) {
+              targetBounds.extend(layer.getBounds());
+              if (!firstLayer) firstLayer = layer;
+            }
+          });
+        }
+        if (targetBounds.isValid()) {
+          map.fitBounds(targetBounds, { padding: [48, 48], maxZoom: 17 });
+        }
+        if (firstLayer) {
+          firstLayer.openPopup();
+        }
+      }
+
+      function zoomToTouriDeferred() {
+        zoomToDeferredKind("touri");
+      }
+
+      function zoomToDeferredKind(kind) {
+        if (!state.showDeferred) {
+          state.showDeferred = true;
+          toggleDeferred.checked = true;
+        }
+        if (state.selectedMuni !== "ALL") {
+          state.selectedMuni = "ALL";
+          muniSelect.value = "ALL";
+        }
+        resetSearch();
+        renderLayers(false);
+
+        const targetBounds = L.latLngBounds([]);
+        let firstLayer = null;
+        if (deferredLayer) {
+          deferredLayer.eachLayer((layer) => {
+            const props = (layer.feature && layer.feature.properties) || {};
+            if (deferredKind(props) === kind) {
+              targetBounds.extend(layer.getBounds());
+              if (!firstLayer) firstLayer = layer;
+            }
+          });
+        }
+        if (targetBounds.isValid()) {
+          map.fitBounds(targetBounds, { padding: [40, 40], maxZoom: 15 });
+        }
+        if (firstLayer) {
+          firstLayer.openPopup();
+        }
+      }
+
+      function renderLayers(fitToBounds = false) {
+        clearSelectedHighlight();
+
+        if (areasLayer) {
+          map.removeLayer(areasLayer);
+          areasLayer = null;
+        }
+        if (deferredLayer) {
+          map.removeLayer(deferredLayer);
+          deferredLayer = null;
+        }
+        if (splitLayer) {
+          map.removeLayer(splitLayer);
+          splitLayer = null;
+        }
+        if (blockPointsLayer) {
+          map.removeLayer(blockPointsLayer);
+          blockPointsLayer = null;
+        }
+
+        const muniFilter = state.selectedMuni;
+
+        if (state.areasData) {
+          const filteredAreas = state.areasData.features.filter(
+            (f) => muniFilter === "ALL" || (f.properties && f.properties.municipality === muniFilter)
+          );
+
+          areasLayer = L.geoJSON(
+            { type: "FeatureCollection", features: filteredAreas },
+            {
+              style: styleAreaFeature,
+              onEachFeature: (feature, layer) => {
+                const props = feature.properties || {};
+                layer.bindTooltip(
+                  `${escapeHtml(props.postcode)} ${escapeHtml(props.postal_town)}`,
+                  { sticky: true }
+                );
+                layer.bindPopup(buildAreaPopupHtml(props), { maxWidth: 340 });
+                layer.on("click", () => {
+                  highlightClickedLayer(layer);
+                });
+              },
+            }
+          ).addTo(map);
+        }
+
+        if (state.deferredData && state.showDeferred) {
+          const filteredDeferred = state.deferredData.features.filter(
+            (f) => muniFilter === "ALL" || (f.properties && f.properties.municipality === muniFilter)
+          );
+
+          deferredLayer = L.geoJSON(
+            { type: "FeatureCollection", features: filteredDeferred },
+            {
+              style: styleDeferredFeature,
+              onEachFeature: (feature, layer) => {
+                const props = feature.properties || {};
+                const tag = DEFERRED_JA[deferredKind(props)].short;
+                layer.bindTooltip(
+                  `${escapeHtml(props.s_name)}（${escapeHtml(tag)}／候補: ${escapeHtml(props.conflict_postcodes || "-")}）`,
+                  { sticky: true }
+                );
+                layer.bindPopup(buildDeferredPopupHtml(props), { maxWidth: 360 });
+                layer.on("click", () => {
+                  highlightClickedLayer(layer);
+                });
+              },
+            }
+          ).addTo(map);
+          deferredLayer.bringToFront();
+        }
+
+        if (state.splitData && state.showSplit) {
+          const filteredSplit = state.splitData.features.filter(
+            (f) => muniFilter === "ALL" || (f.properties && f.properties.municipality === muniFilter)
+          );
+
+          splitLayer = L.geoJSON(
+            { type: "FeatureCollection", features: filteredSplit },
+            {
+              style: styleSplitFeature,
+              onEachFeature: (feature, layer) => {
+                const props = feature.properties || {};
+                layer.bindTooltip(
+                  `${escapeHtml(props.s_name)} → 〒${escapeHtml(props.postcode)}（線引き分割）`,
+                  { sticky: true }
+                );
+                layer.bindPopup(buildSplitPopupHtml(props), { maxWidth: 380 });
+                layer.on("click", () => {
+                  highlightClickedLayer(layer);
+                });
+              },
+            }
+          ).addTo(map);
+          splitLayer.bringToFront();
+        }
+
+        if (state.blockPointsData && state.showBlockPoints) {
+          const filteredPoints = state.blockPointsData.features.filter(
+            (f) => muniFilter === "ALL" || (f.properties && f.properties.municipality === muniFilter)
+          );
+
+          blockPointsLayer = L.geoJSON(
+            { type: "FeatureCollection", features: filteredPoints },
+            {
+              pointToLayer: (feature, latlng) => {
+                const props = feature.properties || {};
+                const pointColor = getSplitPostcodeColor(props.postcode);
+                return L.circleMarker(latlng, {
+                  radius: 5,
+                  fillColor: pointColor,
+                  color: "#ffffff",
+                  weight: 1.5,
+                  opacity: 1,
+                  fillOpacity: 0.95,
+                });
+              },
+              onEachFeature: (feature, layer) => {
+                const props = feature.properties || {};
+                const approxSuffix = props.has_go_level_approx ? " (※号・枝番近似)" : "";
+                const tooltipText = `${props.town_norm || ""} ${props.ban}番 → 〒${props.postcode}${approxSuffix}`;
+                layer.bindTooltip(escapeHtml(tooltipText), { direction: "top", offset: [0, -4] });
+                layer.bindPopup(buildBlockPointPopupHtml(props), { maxWidth: 340 });
+              },
+            }
+          ).addTo(map);
+          blockPointsLayer.bringToFront();
+        }
+
+        if (fitToBounds) {
+          fitVisibleBounds();
+        }
+      }
+
+      function fitVisibleBounds() {
+        const bounds = L.latLngBounds([]);
+        if (areasLayer && areasLayer.getLayers().length > 0) {
+          bounds.extend(areasLayer.getBounds());
+        }
+        if (deferredLayer && deferredLayer.getLayers().length > 0) {
+          bounds.extend(deferredLayer.getBounds());
+        }
+        if (splitLayer && splitLayer.getLayers().length > 0) {
+          bounds.extend(splitLayer.getBounds());
+        }
+        if (bounds.isValid()) {
+          map.fitBounds(bounds, { padding: [24, 24] });
+        }
+      }
+
+      function updateLegend() {
+        const auxItemsHtml = `
+          <div class="legend-subblock legend-box">
+            <div class="legend-group-title">重ねて表示するもの（実線＝通常の結果）</div>
+            <div class="legend-item">
+              <span class="swatch swatch-split-piece"></span>
+              <span>線引き分割したエリア（実線の枠・同じ町の中は番号ごとに色分け）</span>
+            </div>
+            <div class="legend-item">
+              <span class="swatch-point"></span>
+              <span>位置ポイント（番地の代表点）・色は割り当てた郵便番号と同じ</span>
+            </div>
+            <div class="legend-item">
+              <span class="swatch swatch-search-hit"></span>
+              <span>検索に一致したエリア（黄色）</span>
+            </div>
+            <div class="legend-group-title">保留エリア（点線＝エラーではなく、あえて保留）</div>
+            <div class="legend-item">
+              <span class="swatch swatch-def-quarantine"></span>
+              <span>${escapeHtml(DEFERRED_JA.quarantine.legend)}</span>
+            </div>
+            <div class="legend-item">
+              <span class="swatch swatch-def-touri"></span>
+              <span>${escapeHtml(DEFERRED_JA.touri.legend)}</span>
+            </div>
+            <div class="legend-item">
+              <span class="swatch swatch-def-banchi"></span>
+              <span>${escapeHtml(DEFERRED_JA.banchi.legend)}</span>
+            </div>
+            <div class="legend-note">赤色はデータ読み込み失敗などの本当のエラー表示にだけ使います。</div>
+            ${devDetails([
+              ["線引き分割", "split_voronoi / mlit_single_postcode"],
+              ["点線・紫", "unresolved_remainder"],
+              ["点線・茶", "homonym_touri_deferred"],
+              ["点線・灰", "banchi_split_unresolvable"],
+            ])}
+          </div>
+        `;
+
+        if (state.colorMode === "muni") {
+          const items = state.municipalities.map(([code, name]) => {
+            const color = state.muniColors[code] || hashCodeColor(code);
+            return `
+              <div class="legend-item">
+                <span class="swatch" style="background:${color};"></span>
+                <span>${escapeHtml(name)}</span>
+              </div>
+            `;
+          }).join("");
+          legendContent.innerHTML = `
+            <div class="legend-group-title">塗りつぶし＝市区町村（色は区別のためだけで、良し悪しの意味はありません）</div>
+            <div class="legend-grid-ward">${items}</div>${auxItemsHtml}`;
+        } else {
+          const tierCounts =
+            (state.metricsData &&
+              state.metricsData.overall &&
+              state.metricsData.overall.estat_tier_counts) ||
+            {};
+          const families = ["exact", "norm", "split", "other"];
+          const items = families.map((fam) => {
+            const rows = TIER_DEFINITIONS.filter((t) => t.family === fam).map((t) => {
+              const countText =
+                typeof tierCounts[t.key] === "number" ? `（${tierCounts[t.key].toLocaleString("ja-JP")}件）` : "";
+              return `
+                <div class="legend-item" title="${escapeHtml(t.key)}">
+                  <span class="swatch" style="background:${t.color};"></span>
+                  <span>${escapeHtml(t.label)}${escapeHtml(countText)}</span>
+                </div>
+              `;
+            }).join("");
+            return `<div class="legend-group-title">${escapeHtml(TIER_FAMILY_JA[fam])}</div>${rows}`;
+          }).join("");
+          legendContent.innerHTML = `
+            ${items}
+            <div class="legend-note">※いずれも正常に地図化できたエリアです。複数の方法を組み合わせた郵便番号は、先頭の方法の色で表示します。</div>
+            ${devDetails(TIER_DEFINITIONS.map((t) => [t.key, t.label]))}
+            ${auxItemsHtml}
+          `;
+        }
+      }
+
+      function populateKpis() {
+        const overall = (state.metricsData && state.metricsData.overall) || {};
+        const sv = (state.metricsData && state.metricsData.split_voronoi) || {};
+
+        const polyCount =
+          overall.postal_polygons_generated ??
+          (overall.geometry ? overall.geometry.valid_features : "-");
+        const uniquePostcodes = overall.postal_unique_postcodes ?? "-";
+        document.getElementById("kpiPolygons").textContent =
+          typeof polyCount === "number" ? polyCount.toLocaleString("ja-JP") : String(polyCount);
+        document.getElementById("kpiPolygonsSub").textContent =
+          `郵便番号の総数 ${typeof uniquePostcodes === "number" ? uniquePostcodes.toLocaleString("ja-JP") : uniquePostcodes}（全体の地図化率 ${overall.postal_coverage_pct ?? "-"}%）`;
+
+        const resPct = overall.postal_resolvable_coverage_pct;
+        const nonBldgPct = overall.postal_non_building_coverage_pct;
+        document.getElementById("kpiResolvableCoverage").textContent =
+          typeof resPct === "number" ? `${resPct.toFixed(2)}%` : "-";
+        document.getElementById("kpiNonBuildingCoverage").textContent =
+          typeof nonBldgPct === "number" ? `高層ビル除く: ${nonBldgPct.toFixed(2)}%` : "高層ビル除く: -";
+
+        const splitTotal = sv.total_deferred_banchi_features ?? 0;
+        const splitResolved = sv.resolved_features ?? 0;
+        const splitPieces = sv.split_pieces_generated ?? 0;
+        const ptsTotal = sv.mlit_points_total ?? 0;
+        const ptsCorrect = sv.mlit_points_inside_correct_polygon ?? 0;
+        const ptAcc = sv.mlit_point_accuracy_pct;
+
+        if (splitTotal === 0) {
+          document.getElementById("kpiSplitAccuracy").textContent = "対象なし（0件）";
+          document.getElementById("kpiSplitDetail").textContent = "この地域には線引き分割が必要な区域がありません";
+        } else {
+          document.getElementById("kpiSplitAccuracy").textContent =
+            typeof ptAcc === "number"
+              ? `${ptAcc.toFixed(2)}%（${ptsCorrect.toLocaleString("ja-JP")} / ${ptsTotal.toLocaleString("ja-JP")} 点）`
+              : "-";
+          document.getElementById("kpiSplitDetail").textContent =
+            `分割できた区域 ${splitResolved} / ${splitTotal} → ${splitPieces} 片に分割（エリア同士の重なり ${sv.overlap_area_m2 ?? 0} m²）`;
+        }
+
+        const deferredFeatures = (state.deferredData && state.deferredData.features) || [];
+        const kindCounts = { quarantine: 0, touri: 0, banchi: 0 };
+        deferredFeatures.forEach((f) => {
+          kindCounts[deferredKind(f.properties)] += 1;
+        });
+        document.getElementById("kpiDeferred").textContent =
+          `計 ${deferredFeatures.length.toLocaleString("ja-JP")} 区域`;
+        document.getElementById("kpiDeferredSub").textContent =
+          `紫・隔離 ${kindCounts.quarantine} ／ 茶・通り名 ${kindCounts.touri} ／ 灰・ポイント不足 ${kindCounts.banchi}`;
+      }
+
+      function normalizeSearchToken(text) {
+        return String(text || "")
+          .trim()
+          .replace(/^〒/, "")
+          .replace(/[-－ー−]/g, "")
+          .toLowerCase();
+      }
+
+      function applySearchHighlights(fitMatches = true) {
+        const rawQuery = state.searchQuery;
+        state.matchedAreaKeys.clear();
+        state.matchedDeferredKeys.clear();
+        state.matchedSplitKeys.clear();
+
+        if (!rawQuery) {
+          searchStatus.textContent = "";
+          searchStatus.className = "search-status";
+          if (areasLayer) areasLayer.setStyle(styleAreaFeature);
+          if (deferredLayer) {
+            deferredLayer.setStyle(styleDeferredFeature);
+            deferredLayer.bringToFront();
+          }
+          if (splitLayer) {
+            splitLayer.setStyle(styleSplitFeature);
+            splitLayer.bringToFront();
+          }
+          if (blockPointsLayer) blockPointsLayer.bringToFront();
+          return;
+        }
+
+        const normQuery = normalizeSearchToken(rawQuery);
+        const rawLower = rawQuery.toLowerCase();
+        const matchBounds = L.latLngBounds([]);
+
+        if (areasLayer) {
+          areasLayer.eachLayer((layer) => {
+            const props = (layer.feature && layer.feature.properties) || {};
+            const postcode = String(props.postcode || "").toLowerCase();
+            const town = String(props.postal_town || "").toLowerCase();
+            const ward = String(props.ward_name || "").toLowerCase();
+            const hit =
+              (normQuery && postcode.includes(normQuery)) ||
+              town.includes(rawLower) ||
+              ward.includes(rawLower);
+            if (hit) {
+              state.matchedAreaKeys.add(areaFeatureKey(props));
+              matchBounds.extend(layer.getBounds());
+            }
+          });
+        }
+
+        if (deferredLayer) {
+          deferredLayer.eachLayer((layer) => {
+            const props = (layer.feature && layer.feature.properties) || {};
+            const sName = String(props.s_name || "").toLowerCase();
+            const ward = String(props.ward_name || "").toLowerCase();
+            const conflicts = String(props.conflict_postcodes || "").toLowerCase();
+            const hit =
+              sName.includes(rawLower) ||
+              ward.includes(rawLower) ||
+              (normQuery && conflicts.includes(normQuery)) ||
+              conflicts.includes(rawLower);
+            if (hit) {
+              state.matchedDeferredKeys.add(deferredFeatureKey(props));
+              matchBounds.extend(layer.getBounds());
+            }
+          });
+        }
+
+        if (splitLayer) {
+          splitLayer.eachLayer((layer) => {
+            const props = (layer.feature && layer.feature.properties) || {};
+            const postcode = String(props.postcode || "").toLowerCase();
+            const town = String(props.postal_town || "").toLowerCase();
+            const sName = String(props.s_name || "").toLowerCase();
+            const ward = String(props.ward_name || "").toLowerCase();
+            const hit =
+              (normQuery && postcode.includes(normQuery)) ||
+              town.includes(rawLower) ||
+              sName.includes(rawLower) ||
+              ward.includes(rawLower);
+            if (hit) {
+              state.matchedSplitKeys.add(splitFeatureKey(props));
+              matchBounds.extend(layer.getBounds());
+            }
+          });
+        }
+
+        const areaHits = state.matchedAreaKeys.size;
+        const defHits = state.matchedDeferredKeys.size;
+        const splitHits = state.matchedSplitKeys.size;
+        const totalHits = areaHits + defHits + splitHits;
+
+        if (areasLayer) areasLayer.setStyle(styleAreaFeature);
+        if (deferredLayer) {
+          deferredLayer.setStyle(styleDeferredFeature);
+          deferredLayer.bringToFront();
+        }
+        if (splitLayer) {
+          splitLayer.setStyle(styleSplitFeature);
+          splitLayer.bringToFront();
+        }
+        if (blockPointsLayer) blockPointsLayer.bringToFront();
+
+        if (totalHits === 0) {
+          searchStatus.textContent = `「${rawQuery}」に一致するエリアは見つかりませんでした（表示中の地域・市区町村の中を検索しています）`;
+          searchStatus.className = "search-status no-match";
+        } else {
+          searchStatus.textContent = `一致: 通常エリア ${areaHits} ／ 線引き分割 ${splitHits} ／ 保留（点線） ${defHits}`;
+          searchStatus.className = "search-status";
+          if (fitMatches && matchBounds.isValid()) {
+            map.fitBounds(matchBounds, { padding: [40, 40], maxZoom: 16 });
+          }
+        }
+      }
+
+      function runSearch() {
+        state.searchQuery = searchInput.value.trim();
+        if (!state.searchQuery) {
+          applySearchHighlights(false);
+          return;
+        }
+        applySearchHighlights(true);
+      }
+
+      function resetSearch() {
+        searchInput.value = "";
+        state.searchQuery = "";
+        state.matchedAreaKeys.clear();
+        state.matchedDeferredKeys.clear();
+        state.matchedSplitKeys.clear();
+        searchStatus.textContent = "";
+        searchStatus.className = "search-status";
+        clearSelectedHighlight();
+        if (areasLayer) areasLayer.setStyle(styleAreaFeature);
+        if (deferredLayer) {
+          deferredLayer.setStyle(styleDeferredFeature);
+          deferredLayer.bringToFront();
+        }
+        if (splitLayer) {
+          splitLayer.setStyle(styleSplitFeature);
+          splitLayer.bringToFront();
+        }
+        if (blockPointsLayer) blockPointsLayer.bringToFront();
+      }
+
+      // Wire controls
+      regionSelect.addEventListener("change", (ev) => {
+        const nextId = ev.target.value;
+        if (nextId && nextId !== state.currentRegionId) {
+          loadRegion(nextId);
+        }
+      });
+
+      document.querySelectorAll('input[name="colorMode"]').forEach((radio) => {
+        radio.addEventListener("change", (ev) => {
+          state.colorMode = ev.target.value;
+          updateLegend();
+          if (areasLayer) {
+            areasLayer.setStyle(styleAreaFeature);
+          }
+          clearSelectedHighlight();
+        });
+      });
+
+      toggleSplit.addEventListener("change", (ev) => {
+        state.showSplit = ev.target.checked;
+        renderLayers(false);
+        if (state.searchQuery) {
+          applySearchHighlights(false);
+        }
+      });
+
+      toggleBlockPoints.addEventListener("change", (ev) => {
+        state.showBlockPoints = ev.target.checked;
+        renderLayers(false);
+        if (state.searchQuery) {
+          applySearchHighlights(false);
+        }
+      });
+
+      toggleDeferred.addEventListener("change", (ev) => {
+        state.showDeferred = ev.target.checked;
+        renderLayers(false);
+        if (state.searchQuery) {
+          applySearchHighlights(false);
+        }
+      });
+
+      muniSelect.addEventListener("change", (ev) => {
+        state.selectedMuni = ev.target.value;
+        renderLayers(true);
+        if (state.searchQuery) {
+          applySearchHighlights(false);
+        }
+      });
+
+      document.getElementById("searchBtn").addEventListener("click", runSearch);
+      document.getElementById("resetBtn").addEventListener("click", () => {
+        resetSearch();
+        fitVisibleBounds();
+      });
+      searchInput.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          runSearch();
+        }
+      });
+
+      async function fetchJsonStrict(url) {
+        const resp = await fetch(url);
+        if (!resp.ok) {
+          throw new Error(`${url}: HTTP ${resp.status}`);
+        }
+        return resp.json();
+      }
+
+      async function fetchJsonOptional(url) {
+        try {
+          const resp = await fetch(url);
+          if (resp.status === 404) {
+            return null;
+          }
+          if (!resp.ok) {
+            throw new Error(`${url}: HTTP ${resp.status}`);
+          }
+          return resp.json();
+        } catch (err) {
+          return null;
+        }
+      }
+
+      async function loadRegion(regionId) {
+        const token = ++state.loadToken;
+        clearError();
+        resetSearch();
+
+        const regionEntry = state.regions.find((r) => r.region_id === regionId);
+        const label = (regionEntry && regionEntry.label) || regionId;
+        state.currentRegionId = regionId;
+        regionSelect.value = regionId;
+        regionBadge.textContent = label;
+        sidebarTitle.textContent = `${label} 推定7桁郵便番号エリア ビューア`;
+        document.title = `${label} 詳細検証 推定7桁郵便番号エリア | jp-postal-polygons`;
+
+        try {
+          const url = new URL(window.location.href);
+          url.searchParams.set("region", regionId);
+          window.history.replaceState(null, "", url.toString());
+        } catch (_err) {
+          // Ignore history errors in restricted environments
+        }
+
+        const base = `../output/${encodeURIComponent(regionId)}`;
+        try {
+          const [areasData, metricsData, deferredData, splitData, blockPointsData] =
+            await Promise.all([
+              fetchJsonStrict(`${base}/areas.geojson`),
+              fetchJsonStrict(`${base}/metrics.json`),
+              fetchJsonOptional(`${base}/deferred_areas.geojson`),
+              fetchJsonOptional(`${base}/split_voronoi.geojson`),
+              fetchJsonOptional(`${base}/split_block_points.geojson`),
+            ]);
+
+          if (token !== state.loadToken) return;
+
+          state.areasData = areasData;
+          state.metricsData = metricsData;
+          state.deferredData = deferredData || { type: "FeatureCollection", features: [] };
+          state.splitData = splitData || { type: "FeatureCollection", features: [] };
+          state.blockPointsData = blockPointsData || { type: "FeatureCollection", features: [] };
+
+          buildMunicipalityDirectory();
+          buildSplitPostcodePalette();
+          updateLayerControlLabels();
+          populateKpis();
+          renderQuickZoomButtons();
+          updateLegend();
+          renderLayers(true);
+        } catch (err) {
+          if (token !== state.loadToken) return;
+          console.error(err);
+          showError(
+            `地域 <code>${escapeHtml(regionId)}</code> のデータ読み込みに失敗しました（<code>${escapeHtml(err.message)}</code>）。<br>` +
+              `リポジトリルートで <code>uv run jp-postal build --region ${escapeHtml(regionId)}</code> を実行後、HTTPサーバー経由で開いてください。`
+          );
+        }
+      }
+
+      async function init() {
+        try {
+          const indexData = await fetchJsonStrict("../output/regions_index.json");
+          const regions = Array.isArray(indexData.regions) ? indexData.regions : [];
+          if (regions.length === 0) {
+            throw new Error("regions_index.json にビルド済み地域がありません。");
+          }
+
+          state.regions = regions;
+          regionSelect.innerHTML = "";
+          regions.forEach((r) => {
+            const opt = document.createElement("option");
+            opt.value = r.region_id;
+            const covText =
+              typeof r.non_building_coverage_pct === "number"
+                ? ` (${r.polygons_generated}件 / ${r.non_building_coverage_pct.toFixed(1)}%)`
+                : "";
+            opt.textContent = `${r.label || r.region_id}${covText}`;
+            regionSelect.appendChild(opt);
+          });
+
+          const params = new URLSearchParams(window.location.search);
+          const requestedRegion = params.get("region");
+          const initialRegion =
+            regions.find((r) => r.region_id === requestedRegion)?.region_id ||
+            regions[0].region_id;
+
+          await loadRegion(initialRegion);
+        } catch (err) {
+          console.error(err);
+          showError(
+            "インデックス（<code>../output/regions_index.json</code>）の読み込みに失敗しました。<br>" +
+              "ブラウザの <code>file://</code> 直開きでは CORS 制限により fetch できません。<br>" +
+              "リポジトリルートで <code>uv run python -m http.server 8765 --bind 127.0.0.1</code> を実行し、" +
+              "<code>http://127.0.0.1:8765/viewer/</code> を開いてください。"
+          );
+        }
+      }
+
+      init();
+    })();
+  </script>
+</body>
+</html>
