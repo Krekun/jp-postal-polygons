@@ -638,7 +638,7 @@ def test_wrangler_jsonc_is_valid() -> None:
     data = json.loads(wrangler_path.read_text(encoding="utf-8"))
     assert data["name"] == "jp-postal-polygons-site"
     assert data["workers_dev"] is False
-    assert data["assets"]["directory"] == "dist/release-staging/v2026.12/site"
+    assert data["assets"]["directory"] == "dist/release-staging/v2026.12.1/site"
     assert data["assets"]["not_found_handling"] == "404-page"
     assert data["assets"]["html_handling"] == "auto-trailing-slash"
     assert data["routes"] == [{"pattern": "postal-data.kuretan-lab.com", "custom_domain": True}]
@@ -656,7 +656,8 @@ def test_release_notes_contains_metrics_and_policies(tmp_path: Path) -> None:
         license_data_path=fx["license_data"],
     )
     notes = outputs["release_notes"].read_text(encoding="utf-8")
-    assert "7/7 PASS" in notes
+    assert "7/7 PASS" not in notes
+    assert "品質ゲート" not in notes
     assert "108,732" in notes
     assert "92.79%" in notes
     assert "https://postal-data.kuretan-lab.com/" in notes
@@ -787,3 +788,25 @@ def test_publish_hf_dry_run_pass_and_failures(
     with pytest.raises(SystemExit) as exc_info:
         publish_hf.main(["--dry-run", "--execute"])
     assert exc_info.value.code == 2
+
+
+def test_ux_ordering_in_release_notes_and_hf_readme(tmp_path: Path) -> None:
+    fx = _create_release_fixture(tmp_path)
+    outputs = package_release.package_release(
+        version="v2026.12",
+        dist_dir=fx["dist_dir"],
+        manifest_path=fx["manifest"],
+        postal_zip=fx["postal_zip"],
+        viewer_dir=fx["viewer_dir"],
+        out_dir=fx["out_dir"],
+        license_data_path=fx["license_data"],
+    )
+    notes = outputs["release_notes"].read_text(encoding="utf-8")
+    assert "用途別ダウンロード" in notes
+    assert notes.index("用途別ダウンロード") < notes.index("<details>")
+
+    hf_readme = (outputs["huggingface_dir"] / "README.md").read_text(encoding="utf-8")
+    assert (
+        "hf://datasets/Krekun/jp-postal-polygons@v2026.12/japan_postal_areas.parquet" in hf_readme
+    )
+    assert hf_readme.index("hf://datasets/") < hf_readme.index("<details>")

@@ -26,6 +26,8 @@ The generated data artifacts are secondary/derived works created by deterministi
    - 位置参照情報ダウンロードサービス利用約款 / 公共データ利用規約（第1.0版）に基づき利用。
 3. **日本郵便株式会社「住所の郵便番号データ（`utf_ken_all.zip`）」**
    - 日本郵便株式会社は郵便番号データについて著作権を主張していません。
+4. **デジタル庁「アドレス・ベース・レジストリ（町字マスター・町字位置参照データ）」**
+   - 公共データ利用規約（第1.0版）に基づき利用（CC BY 4.0 互換）。
 
 ### Required Notices, Statutory Restrictions, and Fitness-for-Use Warnings / 必須の出典表示・法令上の制限・用途上の注意
 

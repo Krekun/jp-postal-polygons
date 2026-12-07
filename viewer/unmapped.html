@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="ja">
 <head>
   <meta charset="UTF-8" />
@@ -149,18 +149,16 @@
 <body>
   <header class="topbar">
     <div class="topbar-brand">
-      <span class="unofficial-tag">非公式・推定データ（CC BY 4.0 / Kuretan）</span>
       <span class="topbar-title">jp-postal-polygons</span>
     </div>
     <nav class="nav-pills" aria-label="画面切替">
       <a class="pill" href="guide.html">📖 はじめての方へ（図解）</a>
       <a class="pill" href="release.html">🗺️ 全国地図（47都道府県）</a>
-      <a class="pill active" href="unmapped.html" aria-current="page">🔍 未解決データ一覧</a>
-      <a class="pill" href="index.html" data-local-only="true">🔬 詳細検証（東京・京都）</a>
+      <a class="pill active" aria-current="page" href="unmapped.html">🔍 未解決データ一覧</a>
     </nav>
     <div class="topbar-links" aria-label="外部リンク">
       <a class="topbar-ext" href="https://github.com/Krekun/jp-postal-polygons" target="_blank" rel="noopener noreferrer">GitHub</a>
-      <a class="topbar-ext" href="https://github.com/Krekun/jp-postal-polygons/releases/tag/v2026.12" target="_blank" rel="noopener noreferrer">配布データ v2026.12</a>
+      <a class="topbar-ext" href="https://github.com/Krekun/jp-postal-polygons/releases/tag/v2026.12.1" target="_blank" rel="noopener noreferrer">配布データ v2026.12.1</a>
       <a class="topbar-ext" href="https://huggingface.co/datasets/Krekun/jp-postal-polygons" target="_blank" rel="noopener noreferrer">HF Datasets</a>
     </div>
   </header>
@@ -179,7 +177,7 @@
     </section>
 
     <div class="callout callout-info" id="snapshotNote">
-      この一覧は手動で作成したスナップショットです。通常のビルドでは自動更新されません。
+      データ集計日時：<span id="generatedAtText">読込中...</span>
     </div>
 
     <section class="cat-kpi-grid" id="catKpiGrid" aria-label="分類ごとの件数"></section>
@@ -237,8 +235,7 @@
         <summary>技術メモ・更新方法</summary>
         <ul>
           <li>「今後対応予定」の項目は、自治体資料を確認のうえ <code>config/overrides/</code> に個別対応表を追記して対応予定です。</li>
-          <li>本一覧は <code>scripts/audit_unmapped_nationwide.py</code> を手動実行して生成したスナップショットです。</li>
-          <li id="qualityLine"></li>
+          <li>本一覧は全国ビルド（<code>jp-postal export-dist --emit-unmapped</code>）または <code>scripts/audit_unmapped_nationwide.py</code> で生成されます。</li>
         </ul>
       </details>
     </section>
@@ -248,7 +245,7 @@
     <div class="site-footer-inner">
       <div class="footer-links">
         <a href="https://github.com/Krekun/jp-postal-polygons" target="_blank" rel="noopener noreferrer">GitHub リポジトリ</a>
-        <a href="https://github.com/Krekun/jp-postal-polygons/releases/tag/v2026.12" target="_blank" rel="noopener noreferrer">GitHub Releases (v2026.12)</a>
+        <a href="https://github.com/Krekun/jp-postal-polygons/releases/tag/v2026.12.1" target="_blank" rel="noopener noreferrer">GitHub Releases (v2026.12.1)</a>
         <a href="https://huggingface.co/datasets/Krekun/jp-postal-polygons" target="_blank" rel="noopener noreferrer">Hugging Face Datasets</a>
       </div>
       <div class="footer-meta">
@@ -329,26 +326,13 @@
       // Summary lead, manual snapshot note, footnote, and technical quality check
       const s = data.summary;
       document.getElementById("leadLine").textContent =
-        `全国 ${s.postal_unique_postcodes.toLocaleString()} 件のうち ${s.polygons_generated.toLocaleString()} 件（${s.coverage_pct}%）を地図化済み。高層ビルの階ごと番号・京都の通り名型を除くと ${s.resolvable_coverage_pct}%（初回ビルドは ${s.baseline_resolvable_coverage_pct}%）です。`;
+        `全国 ${s.postal_unique_postcodes.toLocaleString()} 件のうち ${s.polygons_generated.toLocaleString()} 件（${s.coverage_pct}%）を地図化済み。高層ビルの階ごと番号・京都の通り名型を除くと ${s.resolvable_coverage_pct}% です。`;
 
-      document.getElementById("snapshotNote").textContent =
-        `この一覧は手動で作成したスナップショットです（${data.generated_at} 時点）。通常のビルドでは自動更新されません。`;
+      document.getElementById("generatedAtText").textContent = `${data.generated_at}（自動集計）`;
 
       const unusedRemainder = (s.notes && Number(s.notes.unused_remainder_rows)) || 0;
       document.getElementById("footnoteLine").textContent =
         `※「以下に掲載がない場合」など実在の町域ではない代表番号 ${unusedRemainder.toLocaleString()} 件は、この一覧に含めていません。`;
-
-      const q = s.quality || {};
-      const defectCount = (q.invalid_features || 0)
-        + (q.conservation_violations || 0)
-        + (q.kigo_e_anomalies || 0)
-        + (q.remainder_leaked_features || 0);
-      const qEl = document.getElementById("qualityLine");
-      if (defectCount > 0 || (q.remainder_leaked_population || 0) > 0) {
-        qEl.innerHTML = `<span class="badge badge-danger">品質チェック要確認（誤混入区域 ${q.remainder_leaked_features || 0} 件）</span>`;
-      } else {
-        qEl.textContent = "品質チェック（図形エラー・人口整合・代表番号への誤混入）はすべて 0 件です。";
-      }
 
       // Render 4 category KPI cards
       const catKpiGrid = document.getElementById("catKpiGrid");

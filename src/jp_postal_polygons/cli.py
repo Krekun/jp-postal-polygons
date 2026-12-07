@@ -493,6 +493,7 @@ def _cmd_export_dist(
     row_group_size: int,
     run_benchmark: bool,
     enforce_quality_gate: bool = False,
+    emit_unmapped: bool = False,
 ) -> None:
     """Run Option A census allocation and export distribution artifacts into out_dir."""
     ingest.verify_manifest(region_spec)
@@ -618,6 +619,17 @@ def _cmd_export_dist(
         )
 
     overlap_info = summary["overlap_check"]
+    if emit_unmapped and region_spec.region_id == "all_japan":
+        from jp_postal_polygons.unmapped_audit import main as _run_unmapped_audit
+
+        _run_unmapped_audit(
+            [
+                "--out-js",
+                str(out_dir / "unmapped_data.js"),
+                "--out-json",
+                str(out_dir / "unmapped_audit_summary.json"),
+            ]
+        )
     print(
         f"Export complete ({region_spec.region_id}, {dataset_version}): "
         f"areas={summary['areas_count']}, "
@@ -751,6 +763,11 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Fail with non-zero exit if any mandatory integrity or regression gate check fails.",
     )
+    dist_parser.add_argument(
+        "--emit-unmapped",
+        action="store_true",
+        help="Also emit unmapped_data.js into out_dir when region is all_japan.",
+    )
 
     subparsers.add_parser(
         "export-db",
@@ -820,6 +837,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             row_group_size=args.row_group_size,
             run_benchmark=args.benchmark_row_groups,
             enforce_quality_gate=args.enforce_quality_gate,
+            emit_unmapped=args.emit_unmapped,
         )
 
 
