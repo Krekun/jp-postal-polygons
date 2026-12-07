@@ -312,31 +312,26 @@ def test_package_release_github_assets_and_checksums(tmp_path: Path) -> None:
     github_dir = outputs["github_dir"]
 
     expected_names = {
-        *package_release.PARQUET_FILES,
-        "metadata.json",
-        "accuracy_report.md",
-        "views.sql",
-        "manifest_v2026.12.json",
-        "utf_ken_all_2026.12.zip",
+        "japan_postal_areas.parquet",
+        "postal_census_crosswalk.parquet",
         "geojson_v2026.12.zip",
-        "deferred_geojson_v2026.12.zip",
-        "dist_checksums.sha256",
-        "release_checksums.sha256",
+        "extras_v2026.12.zip",
+        "SHA256SUMS.txt",
     }
     actual_names = {p.name for p in github_dir.iterdir()}
     assert actual_names == expected_names
     assert not (github_dir / "dbeaver_views.duckdb").exists()
     assert not (github_dir / "notes.txt").exists()
 
-    checked = _verify_sha256_manifest(github_dir, github_dir / "release_checksums.sha256")
-    assert checked == sorted(expected_names - {"release_checksums.sha256"})
+    checked = _verify_sha256_manifest(github_dir, github_dir / "SHA256SUMS.txt")
+    assert checked == sorted(expected_names - {"SHA256SUMS.txt"})
 
     # Expand both ZIPs into a temp dir and verify all 103 dist_checksums.sha256 entries
     verify_dir = tmp_path / "verify_expand"
     shutil.copytree(github_dir, verify_dir)
     with zipfile.ZipFile(verify_dir / "geojson_v2026.12.zip") as zf:
         zf.extractall(verify_dir)
-    with zipfile.ZipFile(verify_dir / "deferred_geojson_v2026.12.zip") as zf:
+    with zipfile.ZipFile(verify_dir / "extras_v2026.12.zip") as zf:
         zf.extractall(verify_dir)
     dist_checked = _verify_sha256_manifest(verify_dir, verify_dir / "dist_checksums.sha256")
     assert len(dist_checked) == 103
@@ -371,14 +366,14 @@ def test_zip_stored_determinism_across_runs(tmp_path: Path) -> None:
         license_data_path=fx["license_data"],
     )
 
-    for zip_name in ("geojson_v2026.12.zip", "deferred_geojson_v2026.12.zip"):
+    for zip_name, expected_count in (("geojson_v2026.12.zip", 47), ("extras_v2026.12.zip", 57)):
         z1 = (res1["github_dir"] / zip_name).read_bytes()
         z2 = (res2["github_dir"] / zip_name).read_bytes()
         assert z1 == z2, f"{zip_name} must be byte-for-byte deterministic"
 
         with zipfile.ZipFile(res1["github_dir"] / zip_name) as zf:
             infos = zf.infolist()
-            assert len(infos) == 47
+            assert len(infos) == expected_count
             names = [info.filename for info in infos]
             assert names == sorted(names)
             for info in infos:
@@ -415,7 +410,8 @@ def test_top_level_postal_version_in_metadata(tmp_path: Path) -> None:
         out_dir=fx["out_dir"],
         license_data_path=fx["license_data"],
     )
-    assert (outputs["github_dir"] / "utf_ken_all_2026.11.zip").is_file()
+    with zipfile.ZipFile(outputs["github_dir"] / "extras_v2026.12.zip") as zf:
+        assert "utf_ken_all_2026.11.zip" in zf.namelist()
 
 
 def test_huggingface_staging_and_fallback_license(tmp_path: Path) -> None:
@@ -663,7 +659,7 @@ def test_release_notes_contains_metrics_and_policies(tmp_path: Path) -> None:
     assert "https://postal-data.kuretan-lab.com/" in notes
     assert "LOAD spatial;" in notes
     assert "LOAD httpfs;" in notes
-    assert "sha256sum -c release_checksums.sha256" in notes
+    assert "sha256sum -c SHA256SUMS.txt" in notes
     assert "sha256sum -c dist_checksums.sha256" in notes
     assert "Kuretan" in notes
     assert "CC BY 4.0" in notes

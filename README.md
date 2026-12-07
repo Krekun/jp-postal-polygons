@@ -86,15 +86,13 @@ LIMIT 10;
 
   ```bash
   # リリースアセット全体の SHA-256 検証
-  sha256sum -c release_checksums.sha256
+  sha256sum -c SHA256SUMS.txt
 
   # dist/v2026.12.1/ へ展開して 103 ファイルを検証
   mkdir -p dist/v2026.12.1
-  cp japan_postal_areas.parquet postal_census_crosswalk.parquet crosswalk.parquet \
-     postal_status.parquet deferred_areas.parquet postcode_candidates.parquet \
-     metadata.json accuracy_report.md views.sql dist_checksums.sha256 dist/v2026.12.1/
+  cp japan_postal_areas.parquet postal_census_crosswalk.parquet dist/v2026.12.1/
   unzip -o geojson_v2026.12.1.zip -d dist/v2026.12.1/
-  unzip -o deferred_geojson_v2026.12.1.zip -d dist/v2026.12.1/
+  unzip -o extras_v2026.12.1.zip -d dist/v2026.12.1/
   (cd dist/v2026.12.1 && sha256sum -c dist_checksums.sha256)
   ```
   </details>

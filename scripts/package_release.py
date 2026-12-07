@@ -194,8 +194,8 @@ def create_deterministic_stored_zip(entries: list[tuple[str, Path]], out_zip: Pa
 
 
 def write_release_checksums(github_dir: Path) -> Path:
-    """Write ``release_checksums.sha256`` for all other files in *github_dir*."""
-    checksums_path = github_dir / "release_checksums.sha256"
+    """Write ``SHA256SUMS.txt`` for all other files in *github_dir*."""
+    checksums_path = github_dir / "SHA256SUMS.txt"
     files = sorted(
         (p for p in github_dir.iterdir() if p.is_file() and p.name != checksums_path.name),
         key=lambda p: p.name,
@@ -732,7 +732,7 @@ def build_release_notes(
 |---|---|---|
 | 🗺️ **QGIS で地図を使う**（県別 GeoJSON ZIP） | [`geojson_{version}.zip`](https://github.com/{github_repo}/releases/download/{version}/geojson_{version}.zip) | 解凍後、`geojson/01..47.geojson.gz` を QGIS にドラッグ＆ドロップ |
 | 🦆 **Python / DuckDB で全国分析する**（全国 GeoParquet） | [`japan_postal_areas.parquet`](https://github.com/{github_repo}/releases/download/{version}/japan_postal_areas.parquet) | 110,229エリア・WGS84・人口/世帯/信頼度付き |
-| 🔍 **保留エリア・照合用テーブル** | [`deferred_geojson_{version}.zip`](https://github.com/{github_repo}/releases/download/{version}/deferred_geojson_{version}.zip) / [`postal_census_crosswalk.parquet`](https://github.com/{github_repo}/releases/download/{version}/postal_census_crosswalk.parquet) | 点線エリア（5,780件）・国勢調査小地域との面積按分対応表 |
+| 🔍 **保留エリア・詳細テーブル・再現用メタ一式** | [`extras_{version}.zip`](https://github.com/{github_repo}/releases/download/{version}/extras_{version}.zip) | 点線エリア・詳細テーブル・`metadata.json`・`views.sql`・`utf_ken_all` 等一式 |
 
 - **🌐 ブラウザで今すぐ地図を見る**: {site_root}/ （[全国47都道府県地図]({site_root}/release) / [未解決一覧]({site_root}/unmapped)）
 - **🤗 Hugging Face Datasets（`hf://` 直接クエリ用）**: https://huggingface.co/datasets/{hf_repo}
@@ -784,11 +784,11 @@ LIMIT 20;
 
 ```bash
 # 1. リリースアセット全体のチェックサム検証
-sha256sum -c release_checksums.sha256
+sha256sum -c SHA256SUMS.txt
 
-# 2. 県別 GeoJSON アーカイブを展開（geojson/01..47.geojson.gz, deferred_geojson/01..47.geojson.gz）
+# 2. 県別 GeoJSON・詳細一式を展開
 unzip geojson_{version}.zip
-unzip deferred_geojson_{version}.zip
+unzip extras_{version}.zip
 
 # 3. ビルド成果物（103ファイル）のチェックサム検証
 sha256sum -c dist_checksums.sha256
@@ -896,29 +896,39 @@ def package_release(
             shutil.rmtree(target_dir)
         target_dir.mkdir(parents=True, exist_ok=True)
 
-    # a) github/
-    for name in (*PARQUET_FILES, *DOC_FILES):
+    # a) github/ (5-file slim release layout)
+    for name in ("japan_postal_areas.parquet", "postal_census_crosswalk.parquet"):
         shutil.copy2(dist_files[name], github_dir / name)
-
-    shutil.copy2(manifest_path, github_dir / f"manifest_{version}.json")
-    shutil.copy2(postal_zip, github_dir / f"utf_ken_all_{postal_ver}.zip")
-    shutil.copy2(dist_files["checksums.sha256"], github_dir / "dist_checksums.sha256")
 
     geojson_entries = [
         (f"geojson/{code}.geojson.gz", dist_files[f"geojson/{code}.geojson.gz"])
         for code in PREF_CODES
     ]
-    deferred_entries = [
-        (
-            f"deferred_geojson/{code}.geojson.gz",
-            dist_files[f"deferred_geojson/{code}.geojson.gz"],
-        )
-        for code in PREF_CODES
-    ]
     create_deterministic_stored_zip(geojson_entries, github_dir / f"geojson_{version}.zip")
-    create_deterministic_stored_zip(
-        deferred_entries, github_dir / f"deferred_geojson_{version}.zip"
-    )
+
+    extras_entries: list[tuple[str, Path]] = [
+        *(
+            (name, dist_files[name])
+            for name in (
+                "crosswalk.parquet",
+                "postal_status.parquet",
+                "deferred_areas.parquet",
+                "postcode_candidates.parquet",
+                *DOC_FILES,
+            )
+        ),
+        (f"manifest_{version}.json", manifest_path),
+        (f"utf_ken_all_{postal_ver}.zip", postal_zip),
+        ("dist_checksums.sha256", dist_files["checksums.sha256"]),
+        *(
+            (
+                f"deferred_geojson/{code}.geojson.gz",
+                dist_files[f"deferred_geojson/{code}.geojson.gz"],
+            )
+            for code in PREF_CODES
+        ),
+    ]
+    create_deterministic_stored_zip(extras_entries, github_dir / f"extras_{version}.zip")
     write_release_checksums(github_dir)
 
     # b) huggingface/
