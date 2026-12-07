@@ -28,7 +28,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-DEFAULT_VERSION = "v2026.12"
+DEFAULT_VERSION = "v2026.12.1"
 DEFAULT_MANIFEST = Path("data/manifest.json")
 DEFAULT_POSTAL_ZIP = Path("data/raw/utf_ken_all.zip")
 DEFAULT_VIEWER_DIR = Path("viewer")
@@ -73,6 +73,7 @@ https://creativecommons.org/licenses/by/4.0/
 1. 総務省統計局 e-Stat「令和2年（2020年）国勢調査 小地域（町丁・字等別）境界データ」（A002005212020）
 2. 国土交通省（MLIT）「街区レベル位置参照情報（20.0a）」および「大字・町丁目レベル位置参照情報（19.0b）」
 3. 日本郵便株式会社「住所の郵便番号データ（utf_ken_all.zip）」
+4. デジタル庁「アドレス・ベース・レジストリ（町字マスター・町字位置参照データ）」
 
 ## Disclaimers
 - 本データは公的機関の公表データをもとに独自アルゴリズムで加工・推計した非公式データです。
@@ -82,9 +83,11 @@ https://creativecommons.org/licenses/by/4.0/
 
 
 def validate_version(version: str) -> str:
-    """Validate release tag identifier format (e.g. ``v2026.12``)."""
+    """Validate release tag identifier format (e.g. ``v2026.12.1``)."""
     if not VERSION_RE.fullmatch(version):
-        raise ValueError(f"Invalid version identifier {version!r}; expected format like 'v2026.12'")
+        raise ValueError(
+            f"Invalid version identifier {version!r}; expected format like 'v2026.12.1'"
+        )
     return version
 
 
@@ -406,30 +409,55 @@ def build_hf_readme(
     body = f"""
 # jp-postal-polygons ({version})
 
-日本全国の 7 桁郵便番号エリア（推定ポリゴン）および 2020 年国勢調査に基づく面積按分推計人口・世帯数データセットです。
+日本全国の 7 桁郵便番号エリア（推定ポリゴン）および 2020 年国勢調査に基づく面積按分推計人口・世帯数データセットです（**CC BY 4.0 / Kuretan**）。
 
-- **解説＆全国地図 Web サイト**: {site_root}/
-- **GitHub リポジトリ**: https://github.com/{github_repo}
-- **GitHub Releases（正本アーカイブ）**: https://github.com/{github_repo}/releases/tag/{version}
-- **データライセンス**: CC BY 4.0（作成者: **Kuretan**）
+- **🗺️ ブラウザで地図を見る（解説＆全国地図 Web サイト）**: {site_root}/
+- **📦 QGIS用 県別GeoJSON ZIP（GitHub Releases 正本）**: https://github.com/{github_repo}/releases/tag/{version}
+- **💻 ソースコード（GitHub リポジトリ）**: https://github.com/{github_repo}
 
-## 主な指標（`{version}` / 日本郵便 `{m["postal_version"]}` / 国勢調査 `{m["estat_year"]}`）
+## 1. 3秒で試す：DuckDB `hf://` 直接クエリ（ダウンロード不要）
 
-| 指標 | 値 |
-|---|---:|
-| 品質ゲート判定 | **{m["qg_status"]}** |
-| 都道府県数 / 市区町村数 | {m["pref_count"]} / {m["total_muni_count"]}（主エリア {m["main_muni_count"]} + 全域保留 {m["zero_primary_count"]}） |
-| 郵便番号エリア数 (`japan_postal_areas.parquet`) | **{m["areas_count"]}**（うち分割境界 `is_partial=true`: {m["partial_count"]}） |
-| 総面積 | {m["total_area_km2"]} km² |
-| カバレッジ（解決可能 / 非ビル / 全体） | **{m["resolvable_cov"]}%** / {m["non_building_cov"]}% / {m["overall_cov"]}% |
-| 推計人口（`population_est` 合計） | **{m["alloc_pop"]}**（総人口比 {m["alloc_pct"]}%） |
-| 推計世帯数（`households_est` 合計） | {m["alloc_hh"]} |
-| 未配分人口（保留ポリゴン等） | {m["unalloc_pop"]} |
-| 保留・未解決ポリゴン (`deferred_areas.parquet`) | {m["deferred_count"]} |
-| 郵便番号候補リンク (`postcode_candidates.parquet`) | {m["candidates_count"]} |
-| 同一市区町村内の重複ペア / 自治体跨ぎ重複ペア | {m["same_muni_pairs"]} / {m["cross_muni_pairs"]} |
+> **注意**: 拡張は必ず `LOAD spatial; LOAD httpfs;` の順で読み込んでください。大量クエリや結合処理を行う場合は、匿名アクセスの HTTP 429 レート制限を避けるためローカルへダウンロードして利用することを推奨します。
 
-## 収録ファイル
+```sql
+INSTALL spatial;
+INSTALL httpfs;
+LOAD spatial;
+LOAD httpfs;
+
+SELECT postal_code, municipality_code, ward_name, postal_town,
+       ROUND(population_est, 1) AS population_est, area_m2
+FROM read_parquet('hf://datasets/{hf_repo}@{version}/japan_postal_areas.parquet')
+WHERE pref_code = '23'
+ORDER BY population_est DESC
+LIMIT 20;
+```
+
+分析用ビューは同梱の [`views_hf.sql`](./views_hf.sql) を参照してください。
+
+## 2. データの中身（3行サンプル＆結合時の注意）
+
+1行は **「市区町村コード（`municipality_code`）× 郵便番号（`postal_code`）」** です。先頭ゼロ落ちを防ぐため、`postal_code` と `municipality_code` は **必ず文字列** として扱ってください。
+
+| `postal_code` (文字列) | `municipality_code` (文字列) | `ward_name` | `postal_town` | `population_est` | `is_partial` |
+|---|---|---|---|---:|---|
+| `"1000005"` | `"13101"` | 千代田区 | 丸の内 | 12.0 | `false` |
+| `"4500002"` | `"23105"` | 名古屋市中村区 | 名駅 | 1,240.0 | `false` |
+| `"6180000"` | `"26303"` | 乙訓郡大山崎町 | 以下に掲載がない場合 | 145.2 | `false` |
+
+> 同じ郵便番号が複数の市区町村にまたがる場合（例：`6180000`）は複数行になります。`postal_code` だけで JOIN すると行が増える場合があるためご注意ください。
+
+## 3. できること・できないこと＆出典表記
+
+- **⭕ 向いている用途**: 商圏分析・出店候補地の人口目安、BI可視化、郵便番号×人口の統計・機械学習
+- **❌ 使えない用途**: 郵便物の配達可否判定、登記・課税・測量などの法的／公式用途
+
+**商用・業務利用：可能（CC BY 4.0）** — 掲載時は以下をそのまま記載してください：
+```text
+出典：jp-postal-polygons（Kuretan, CC BY 4.0, {site_root}/｜非公式・推定データ）
+```
+
+## 4. 収録ファイル・主な指標サマリー
 
 | ファイル | 説明 |
 |---|---|
@@ -443,33 +471,32 @@ def build_hf_readme(
 | `metadata.json` / `accuracy_report.md` | ビルドメタデータ・精度検証レポート |
 | `LICENSE-DATA` | データライセンス（CC BY 4.0）および出典・免責事項 |
 
-## DuckDB からの利用例（`hf://` 直接参照）
+<details>
+<summary>主な指標サマリー（{version} / 日本郵便 {m["postal_version"]} / 国勢調査 {m["estat_year"]}）</summary>
 
-> **注意**: 拡張は必ず `LOAD spatial; LOAD httpfs;` の順で読み込んでください。大量クエリや結合処理を行う場合は、匿名アクセスの HTTP 429 レート制限を避けるためローカルへダウンロードして利用することを推奨します。
+| 指標 | 値 |
+|---|---:|
+| 都道府県数 / 市区町村数 | {m["pref_count"]} / {m["total_muni_count"]}（主エリア {m["main_muni_count"]} + 全域保留 {m["zero_primary_count"]}） |
+| 郵便番号エリア数 (`japan_postal_areas.parquet`) | **{m["areas_count"]}**（うち分割境界 `is_partial=true`: {m["partial_count"]}） |
+| 総面積 | {m["total_area_km2"]} km² |
+| カバレッジ（解決可能 / 非ビル / 全体） | **{m["resolvable_cov"]}%** / {m["non_building_cov"]}% / {m["overall_cov"]}% |
+| 推計人口（`population_est` 合計） | **{m["alloc_pop"]}**（総人口比 {m["alloc_pct"]}%） |
+| 推計世帯数（`households_est` 合計） | {m["alloc_hh"]} |
+| 未配分人口（保留ポリゴン等） | {m["unalloc_pop"]} |
+| 保留・未解決ポリゴン (`deferred_areas.parquet`) | {m["deferred_count"]} |
+| 郵便番号候補リンク (`postcode_candidates.parquet`) | {m["candidates_count"]} |
+| 同一市区町村内の重複ペア / 自治体跨ぎ重複ペア | {m["same_muni_pairs"]} / {m["cross_muni_pairs"]} |
 
-```sql
-INSTALL spatial;
-INSTALL httpfs;
-LOAD spatial;
-LOAD httpfs;
+</details>
 
-SELECT postal_code, municipality_code, ward_name, postal_town,
-       ROUND(population_est, 1) AS population_est, area_m2
-FROM read_parquet('hf://datasets/{hf_repo}@{version}/japan_postal_areas.parquet')
-WHERE pref_code = '13'
-ORDER BY population_est DESC
-LIMIT 20;
-```
-
-分析用ビューは同梱の [`views_hf.sql`](./views_hf.sql) を参照してください。
-
-## 出典・ライセンス・免責事項
+## 5. 出典・ライセンス・免責事項
 
 - **作成者・権利表示**: **Kuretan**（データ: **CC BY 4.0** / コード: **MIT License**）
 - **一次データ出典（加工して利用）**:
   - 総務省統計局 e-Stat「令和2年（2020年）国勢調査 小地域（町丁・字等別）境界データ」（調査 ID: `A002005212020`）
   - 国土交通省（MLIT）「街区レベル位置参照情報（`20.0a`）」および「大字・町丁目レベル位置参照情報（`19.0b`）」
   - 日本郵便株式会社「住所の郵便番号データ（`utf_ken_all.zip`）」
+  - デジタル庁「アドレス・ベース・レジストリ（町字マスター・町字位置参照データ）」および自治体公式資料にもとづく個別対応表
 - **免責事項（必須）**:
   - 本データセットは公的機関の公表データをもとに独自アルゴリズムで加工・推計した**非公式データ**です。日本郵便株式会社・総務省・国土交通省の公式境界・公式統計ではありません。
   - 郵便配達判定、契約・登記・課税等の法的・公式用途、および測量法に基づく公共測量等の測量用途には使用できません。
@@ -695,29 +722,49 @@ def build_release_notes(
     site_root = validate_site_url(site_url)
     m = _extract_metrics_summary(metadata, accuracy_report_text)
 
-    quality_gate = _as_dict(metadata.get("quality_gate"))
-    checks = _as_dict(quality_gate.get("checks"))
-    qg_rows: list[str] = []
-    for name, info in checks.items():
-        if not isinstance(info, dict):
-            continue
-        status = "PASS" if info.get("passed") else "FAIL"
-        actual = info.get("actual")
-        threshold = info.get("threshold", "")
-        qg_rows.append(f"| `{name}` | **{status}** | `{actual}` | `{threshold}` |")
-    qg_table = "\n".join(qg_rows) if qg_rows else "| (none) | - | - | - |"
-
     return f"""# jp-postal-polygons {version}
 
-日本全国 7 桁郵便番号推定ポリゴンおよび国勢調査小地域面積按分人口・世帯数データセット（`{version}`）の公開リリースです。
+日本全国 7 桁郵便番号推定ポリゴンおよび国勢調査小地域面積按分人口・世帯数データセット（`{version}`）の公開リリースです（**CC BY 4.0 / Kuretan**）。
 
-- **解説＆全国地図 Web サイト**: {site_root}/
-  - 全国47都道府県 地図ビューア: {site_root}/release
-  - 未解決郵便番号一覧: {site_root}/unmapped
-- **GitHub Releases（正本）**: https://github.com/{github_repo}/releases/tag/{version}
-- **Hugging Face Datasets（ミラー）**: https://huggingface.co/datasets/{hf_repo}
+## 用途別ダウンロード（直リンク3択）
 
-## 1. 主要指標サマリー
+| 用途 | ダウンロード | 使い方 |
+|---|---|---|
+| 🗺️ **QGIS で地図を使う**（県別 GeoJSON ZIP） | [`geojson_{version}.zip`](https://github.com/{github_repo}/releases/download/{version}/geojson_{version}.zip) | 解凍後、`geojson/01..47.geojson.gz` を QGIS にドラッグ＆ドロップ |
+| 🦆 **Python / DuckDB で全国分析する**（全国 GeoParquet） | [`japan_postal_areas.parquet`](https://github.com/{github_repo}/releases/download/{version}/japan_postal_areas.parquet) | 110,229エリア・WGS84・人口/世帯/信頼度付き |
+| 🔍 **保留エリア・照合用テーブル** | [`deferred_geojson_{version}.zip`](https://github.com/{github_repo}/releases/download/{version}/deferred_geojson_{version}.zip) / [`postal_census_crosswalk.parquet`](https://github.com/{github_repo}/releases/download/{version}/postal_census_crosswalk.parquet) | 点線エリア（5,780件）・国勢調査小地域との面積按分対応表 |
+
+- **🌐 ブラウザで今すぐ地図を見る**: {site_root}/ （[全国47都道府県地図]({site_root}/release) / [未解決一覧]({site_root}/unmapped)）
+- **🤗 Hugging Face Datasets（`hf://` 直接クエリ用）**: https://huggingface.co/datasets/{hf_repo}
+
+## できること・できないこと＆出典表記
+
+- **⭕ 向いている用途**: 商圏分析・出店候補地の人口目安、BI可視化、郵便番号×人口の統計・機械学習
+- **❌ 使えない用途**: 郵便物の配達可否判定、登記・課税・測量などの法的／公式用途
+- **📋 出典記載（商用利用可・CC BY 4.0）**:
+  `出典：jp-postal-polygons（Kuretan, CC BY 4.0, {site_root}/｜非公式・推定データ）`
+
+## DuckDB ですぐ試す（ローカル / Hugging Face `hf://`）
+
+```sql
+-- Hugging Face Datasets をダウンロードせず直接参照する場合（LOAD spatial; LOAD httpfs; の順序に注意）
+INSTALL spatial;
+INSTALL httpfs;
+LOAD spatial;
+LOAD httpfs;
+
+SELECT postal_code, municipality_code, ward_name, postal_town,
+       ROUND(population_est, 1) AS population_est
+FROM read_parquet('hf://datasets/{hf_repo}@{version}/japan_postal_areas.parquet')
+WHERE pref_code = '23'
+ORDER BY population_est DESC
+LIMIT 20;
+```
+
+<details>
+<summary>主要指標サマリー・SHA-256 検証手順を見る</summary>
+
+### 1. 主要指標サマリー
 
 | 項目 | 値 |
 |---|---:|
@@ -733,15 +780,7 @@ def build_release_notes(
 | 重複検査（同一自治体 / 自治体跨ぎ） | {m["same_muni_pairs"]} / {m["cross_muni_pairs"]} ペア |
 | ビルド元 Git コミット | `{m["git_commit"]}` |
 
-## 2. 品質ゲート結果（Quality Gate: **{m["qg_status"]}**）
-
-| 検査項目 | 判定 | 実測値 | 閾値 |
-|---|---|---:|---:|
-{qg_table}
-
-## 3. ダウンロード検証・GeoJSON 展開方法
-
-GitHub Releases のアセットをダウンロード後、チェックサム検証と GeoJSON アーカイブの展開を行ってください。
+### 2. ダウンロード検証・GeoJSON 展開方法
 
 ```bash
 # 1. リリースアセット全体のチェックサム検証
@@ -755,41 +794,16 @@ unzip deferred_geojson_{version}.zip
 sha256sum -c dist_checksums.sha256
 ```
 
-## 4. DuckDB 利用例（ローカル / Hugging Face `hf://`）
+</details>
 
-```sql
--- ローカル Parquet を参照する場合
-INSTALL spatial;
-LOAD spatial;
-
-SELECT postal_code, municipality_code, ward_name, postal_town,
-       ROUND(population_est, 1) AS population_est
-FROM read_parquet('japan_postal_areas.parquet')
-WHERE pref_code = '13'
-ORDER BY population_est DESC
-LIMIT 20;
-```
-
-```sql
--- Hugging Face Datasets を直接参照する場合（LOAD spatial; LOAD httpfs; の順序に注意）
-INSTALL spatial;
-INSTALL httpfs;
-LOAD spatial;
-LOAD httpfs;
-
-SELECT postal_code, municipality_code, ROUND(population_est, 1) AS population_est
-FROM read_parquet('hf://datasets/{hf_repo}@{version}/japan_postal_areas.parquet')
-WHERE pref_code = '26'
-LIMIT 20;
-```
-
-## 5. ライセンス・出典・一次アーカイブ同梱方針・免責事項
+## ライセンス・出典・一次アーカイブ同梱方針・免責事項
 
 - **ライセンス**: データ成果物は **CC BY 4.0**（作成者: **Kuretan**）、プログラムコードは **MIT License** です。
 - **一次データ出典（加工して利用）**:
   1. 総務省統計局 e-Stat「令和2年（2020年）国勢調査 小地域（町丁・字等別）境界データ」（調査 ID: `A002005212020`）
   2. 国土交通省（MLIT）「街区レベル位置参照情報（`20.0a`）」および「大字・町丁目レベル位置参照情報（`19.0b`）」
   3. 日本郵便株式会社「住所の郵便番号データ（`utf_ken_all.zip`）」
+  4. デジタル庁「アドレス・ベース・レジストリ（町字マスター・町字位置参照データ）」および自治体公式資料にもとづく個別対応表
 - **一次アーカイブの同梱方針（`utf_ken_all.zip` のみ同梱）**:
   - 本リリースには日本郵便の公開郵便番号データ `utf_ken_all_{postal_ver}.zip` のみを同梱しています。e-Stat および国土交通省の一次アーカイブ本体は再配布せず、`manifest_{version}.json`（SHA-256・取得 URL 記録）と `jp-postal fetch` により再現可能です。
   - 日本郵便の月次更新後も `{version}` を厳密再現する場合は、同梱の `utf_ken_all_{postal_ver}.zip` を `data/raw/utf_ken_all.zip` へ配置し（`manifest_{version}.json` の SHA-256 と一致確認後）、`--force` を付けずに `jp-postal fetch --region all_japan --include-oaza` を実行したうえで、`git diff --exit-code data/manifest.json` で他のソース定義が変更されていないことを確認してください。
@@ -950,8 +964,12 @@ def package_release(
             newline="\n",
         )
 
-    for asset_name in ("shared.css", "unmapped_data.js"):
-        shutil.copy2(viewer_dir / asset_name, site_dir / asset_name)
+    shutil.copy2(viewer_dir / "shared.css", site_dir / "shared.css")
+    dist_unmapped = resolved_dist / "unmapped_data.js"
+    shutil.copy2(
+        dist_unmapped if dist_unmapped.is_file() else (viewer_dir / "unmapped_data.js"),
+        site_dir / "unmapped_data.js",
+    )
 
     site_dist_dir = site_dir / "dist" / version
     (site_dist_dir / "geojson").mkdir(parents=True, exist_ok=True)

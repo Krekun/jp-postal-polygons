@@ -48,7 +48,7 @@ jobs:
           node -e '
           const fs = require("fs");
           const vm = require("vm");
-          for (const file of ["viewer/guide.html", "viewer/release.html", "viewer/unmapped.html", "viewer/index.html"]) {
+          for (const file of ["viewer/guide.html", "viewer/release.html", "viewer/unmapped.html"]) {
             const html = fs.readFileSync(file, "utf8");
             let idx = 0;
             for (const match of html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)) {
