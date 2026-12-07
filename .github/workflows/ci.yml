@@ -71,10 +71,17 @@ jobs:
             fi
           done
 
-          tracked="$(git ls-files -- docs/HANDOFF.md docs/history docs/archive docs/release-prep-plan-v2026.12.md data/override_sources check.ipynb documents dist output data/raw scripts/unmapped_audit_summary.json)"
+          tracked="$(git ls-files -- docs/HANDOFF.md docs/history docs/archive docs/release-prep-plan-v2026.12.md check.ipynb documents dist output data/raw scripts/unmapped_audit_summary.json)"
           if [ -n "$tracked" ]; then
             echo "ERROR: Forbidden internal files are tracked in git:"
             echo "$tracked"
+            exit 1
+          fi
+
+          tracked_override_sources="$(git ls-files -- data/override_sources | grep -vx 'data/override_sources/manifest.json' || true)"
+          if [ -n "$tracked_override_sources" ]; then
+            echo "ERROR: Raw files under data/override_sources/ must not be tracked in git (only manifest.json is allowed):"
+            echo "$tracked_override_sources"
             exit 1
           fi
 

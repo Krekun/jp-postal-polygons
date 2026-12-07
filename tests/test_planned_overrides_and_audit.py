@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import csv
 import importlib.util
+import json
+import re
+import urllib.error
 import urllib.parse
+import urllib.request
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +18,41 @@ import pytest
 from jp_postal_polygons.config import OVERRIDES_DIR, ROOT_DIR, override_paths_for_prefs
 from jp_postal_polygons.match import EstatFeatureMeta, load_overrides, run_matching
 from jp_postal_polygons.normalize import normalize_text, parse_postal_row
+
+DENIED_SOURCE_DOMAINS = (
+    "google.com",
+    "google.co.jp",
+    "yahoo.co.jp",
+    "mapion.co.jp",
+    "navitime.co.jp",
+    "openstreetmap.org",
+    "wikipedia.org",
+    "zenrin.co.jp",
+    "its-mo.com",
+)
+
+VALID_ARCHIVE_STATUSES = frozenset(
+    {
+        "verified",
+        "reachable",
+        "not_found",
+        "restricted",
+        "temporary_error",
+        "content_mismatch",
+        "pending",
+    }
+)
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _assert_valid_archive_fields(archive_url: str, archive_captured_at: str, context: str) -> None:
+    parsed = urllib.parse.urlparse(archive_url)
+    assert parsed.scheme == "https", f"Non-HTTPS archive_url ({context}): {archive_url}"
+    assert parsed.hostname in ("web.archive.org", "warp.da.ndl.go.jp"), (
+        f"Invalid archive host ({context}): {archive_url}"
+    )
+    captured_at = datetime.fromisoformat(archive_captured_at)
+    assert captured_at.tzinfo is not None, f"Missing timezone in archive_captured_at ({context})"
 
 
 def _load_audit_module() -> Any:
@@ -61,13 +101,20 @@ def test_all_override_csvs_schema_and_no_conflicts() -> None:
                 assert len(row["postal_code"].strip()) == 7
                 assert row["reason"].strip()
                 src_url = (row["source_url"] or "").strip()
-                if src_url:
-                    assert src_url.startswith(("http://", "https://"))
-                    parsed = urllib.parse.urlparse(src_url)
-                    path = parsed.path.strip("/").lower()
-                    assert path not in ("", "index.html", "index.htm", "top") or bool(
-                        parsed.query
-                    ), f"Generic municipal homepage forbidden in {csv_path}: {src_url}"
+                assert src_url, f"Empty source_url in {csv_path}: {muni} {row['key_code']}"
+                assert src_url.startswith(("http://", "https://"))
+                parsed = urllib.parse.urlparse(src_url)
+                host = (parsed.hostname or "").lower().rstrip(".")
+                assert not any(
+                    host == d or host.endswith(f".{d}") for d in DENIED_SOURCE_DOMAINS
+                ), (
+                    f"Source URL domain not permitted by project source adoption policy in "
+                    f"{csv_path}: {src_url}"
+                )
+                path = parsed.path.strip("/").lower()
+                assert path not in ("", "index.html", "index.htm", "top") or bool(parsed.query), (
+                    f"Generic municipal homepage forbidden in {csv_path}: {src_url}"
+                )
                 assert row["census_year"].strip() == "2020"
     assert total_rows >= 450
     loaded = load_overrides(files)
@@ -348,3 +395,133 @@ def test_archive_override_sources_security_guards(
     assert "Blocked non-public IP" in failures[0]["error"]
     assert unrelated_file.is_file()
     assert not stale_archive.exists()
+
+    # 3. Redirect handler blocks disallowed policy domains and generic homepages
+    handler = archiver._SafeRedirectHandler(allow_archive_hosts=False)
+    orig_req = urllib.request.Request("https://www.city.example.lg.jp/info/towns.html")
+    from http.client import HTTPMessage
+
+    hdrs = HTTPMessage()
+    monkeypatch.setattr(
+        archiver.socket,
+        "getaddrinfo",
+        lambda host, port, *_a, **_kw: [(2, 1, 6, "", ("93.184.216.34", port))],
+    )
+    for bad_target in (
+        "https://www.openstreetmap.org/way/123",
+        "https://maps.google.com/place/foo",
+        "https://www.city.example.lg.jp/",
+    ):
+        with pytest.raises(ValueError):
+            handler.redirect_request(orig_req, None, 302, "Found", hdrs, bad_target)  # type: ignore[arg-type]
+
+    # 4. Transient errors do not overwrite previously verified snapshots
+    existing_entry = {
+        "url": "https://www.city.example.lg.jp/towns.pdf",
+        "archive_url": "https://web.archive.org/web/20250101000000/https://www.city.example.lg.jp/towns.pdf",
+        "archive_provider": "wayback",
+        "archive_captured_at": "2025-01-01T00:00:00+00:00",
+        "archive_status": "verified",
+    }
+    merged = archiver._merge_archive_result(
+        existing_entry,
+        {
+            "archive_url": "",
+            "archive_provider": "",
+            "archive_captured_at": "",
+            "archive_verified_at": "2026-12-07T00:00:00+00:00",
+            "archive_status": "temporary_error",
+            "archive_error": "HTTP 503",
+        },
+    )
+    assert merged["archive_status"] == "verified"
+    assert merged["archive_url"] == existing_entry["archive_url"]
+    assert merged["archive_captured_at"] == existing_entry["archive_captured_at"]
+    assert merged["archive_error"] == "HTTP 503"
+
+    # 5. Level-2 archive verification flags soft-404 HTML and non-PDF payloads as content_mismatch
+    monkeypatch.setattr(
+        archiver,
+        "_open_public_url",
+        lambda *_a, **_kw: (
+            200,
+            HTTPMessage(),
+            "https://web.archive.org/web/20250101000000id_/https://www.city.example.lg.jp/towns.pdf",
+            b"<html><title>404 Not Found</title><body>Error</body></html>" * 4,
+        ),
+    )
+    pdf_status, *_ = archiver._verify_archive_url(
+        "https://web.archive.org/web/20250101000000/https://www.city.example.lg.jp/towns.pdf",
+        expected_ext=".pdf",
+    )
+    assert pdf_status == "content_mismatch"
+    html_status, *_ = archiver._verify_archive_url(
+        "https://web.archive.org/web/20250101000000/https://www.city.example.lg.jp/towns.html",
+        expected_ext=".html",
+    )
+    assert html_status == "content_mismatch"
+
+
+def test_override_sources_manifest_and_web_archives() -> None:
+    manifest_path = ROOT_DIR / "data" / "override_sources" / "manifest.json"
+    assert manifest_path.is_file(), f"Missing {manifest_path}"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest.get("schema_version") == 2
+    entries = manifest.get("entries", [])
+    assert manifest.get("entry_count") == len(entries)
+    assert len(entries) >= 100
+
+    by_url = {entry["url"]: entry for entry in entries}
+    assert len(by_url) == len(entries)
+
+    expected_base_urls: set[str] = set()
+    for csv_path in sorted(OVERRIDES_DIR.glob("*.csv")):
+        with csv_path.open("r", encoding="utf-8-sig", newline="") as fh:
+            for row in csv.DictReader(fh):
+                if not (row.get("municipality") or "").strip():
+                    continue
+                src_url = (row.get("source_url") or "").strip()
+                assert src_url
+                expected_base_urls.add(urllib.parse.urldefrag(src_url).url)
+
+    assert set(by_url) == expected_base_urls, (
+        f"Manifest URLs out of sync with CSVs: "
+        f"missing={sorted(expected_base_urls - set(by_url))}, "
+        f"orphan={sorted(set(by_url) - expected_base_urls)}"
+    )
+
+    actual_counts = {status: 0 for status in VALID_ARCHIVE_STATUSES}
+    for entry in entries:
+        status = entry.get("archive_status")
+        assert status in VALID_ARCHIVE_STATUSES, (
+            f"Invalid archive_status for {entry['url']}: {status}"
+        )
+        actual_counts[status] += 1
+        assert entry.get("source_type") in (
+            "municipality_official",
+            "public_agency",
+            "reiki_system",
+            "official_other",
+        )
+        sha = entry.get("sha256") or ""
+        if sha:
+            assert _SHA256_HEX_RE.fullmatch(sha), f"Invalid sha256 for {entry['url']}: {sha}"
+        if status != "pending":
+            verified_at = datetime.fromisoformat(entry["archive_verified_at"])
+            assert verified_at.tzinfo is not None
+        if status == "verified":
+            _assert_valid_archive_fields(
+                entry.get("archive_url", ""),
+                entry.get("archive_captured_at", ""),
+                entry["url"],
+            )
+            assert entry.get("archive_provider") in ("wayback", "warp")
+            assert entry.get("archive_http_status") == 200
+            assert int(entry.get("archive_verification_level") or 0) >= 2
+            assert not entry.get("archive_error")
+        elif status in ("not_found", "restricted", "temporary_error", "content_mismatch"):
+            assert entry.get("archive_error"), (
+                f"Missing archive_error for {entry['url']} ({status})"
+            )
+
+    assert manifest.get("status_counts") == actual_counts
