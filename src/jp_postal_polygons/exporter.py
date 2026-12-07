@@ -38,7 +38,7 @@ if TYPE_CHECKING:
     from jp_postal_polygons.population import CensusCrosswalkRow, PostalAreaStats
 
 DISCLAIMER_TEXT = (
-    "推計データ（日本郵便・e-Stat・国土交通省の公表データを加工）。"
+    "推計データ（日本郵便・e-Stat・国土交通省・デジタル庁の公表データを加工）。"
     "非公式であり、測量・登記・法務用途には使用できません。"
 )
 
@@ -49,16 +49,18 @@ LICENSE_METADATA: dict[str, Any] = {
     "attribution": (
         "Created by Kuretan using Japan Post postal code data (utf_ken_all), "
         "e-Stat Population Census small-area boundaries and statistics, "
-        "and MLIT Block-Level (20.0a) and Oaza/Chome-Level (19.0b) Location Reference Information."
+        "MLIT Block-Level (20.0a) and Oaza/Chome-Level (19.0b) Location Reference Information, "
+        "and Digital Agency Address Base Registry (ABR) town data."
     ),
     "sources": [
         "日本郵便株式会社 郵便番号データ（加工して利用）",
         "総務省統計局 政府統計の総合窓口（e-Stat）国勢調査 小地域境界・統計データ（加工して利用）",
         "国土交通省 街区レベル位置参照情報（20.0a）および大字・町丁目レベル位置参照情報（19.0b）（加工して利用）",
+        "デジタル庁 アドレス・ベース・レジストリ（町字マスター・町字位置参照データ、公共データ利用規約第1.0版 / CC BY 4.0 互換、加工して利用）",
     ],
     "disclaimer": (
         "本データセットは公的機関の公表データをもとに独自アルゴリズムで加工・推計した非公式データです。"
-        "日本郵便・総務省・国土交通省の公式見解・公式境界を示すものではなく、"
+        "日本郵便・総務省・国土交通省・デジタル庁の公式見解・公式境界を示すものではなく、"
         "測量・登記・法務・ナビゲーション等の正確な位置・境界が求められる用途には使用できません。"
         "また、国・府省等または日本郵便株式会社が作成したかのような態様で公表することはできません。"
         "地図上の空白域には未解決・対象外の住所が含まれ、人口ゼロを意味しません。"
@@ -1268,9 +1270,15 @@ def evaluate_quality_gate(
         }
     elif region_id == "kyoto_city":
         checks["kyoto_city_areas_min"] = {
-            "passed": areas_table.num_rows >= 4380,
+            "passed": areas_table.num_rows >= 4600,
             "actual": areas_table.num_rows,
-            "threshold": ">= 4380",
+            "threshold": ">= 4600",
+        }
+    elif region_id == "sendai_city":
+        checks["sendai_city_areas_min"] = {
+            "passed": areas_table.num_rows >= 400,
+            "actual": areas_table.num_rows,
+            "threshold": ">= 400",
         }
 
     return {
@@ -1566,7 +1574,7 @@ def _write_accuracy_report(
             "## 8. 出典・ライセンス・免責事項",
             "",
             f"- ライセンス: **CC BY 4.0**（作成者: **{LICENSE_METADATA['author']}**）",
-            "- 出典: 日本郵便株式会社（郵便番号データ）、総務省統計局 e-Stat（国勢調査小地域境界・統計データ）、国土交通省（街区レベル位置参照情報 20.0a・大字・町丁目レベル位置参照情報 19.0b）を加工して作成。",
+            "- 出典: 日本郵便株式会社（郵便番号データ）、総務省統計局 e-Stat（国勢調査小地域境界・統計データ）、国土交通省（街区レベル位置参照情報 20.0a・大字・町丁目レベル位置参照情報 19.0b）、デジタル庁（アドレス・ベース・レジストリ）を加工して作成。",
             f"- 免責事項: {LICENSE_METADATA['disclaimer']}",
             "",
         ]

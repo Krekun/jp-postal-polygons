@@ -45,6 +45,17 @@
       "26111"
     ]
   },
+  "sendai_city": {
+    "label": "仙台市（5区）",
+    "pref_codes": ["04"],
+    "municipality_codes": [
+      "04101",
+      "04102",
+      "04103",
+      "04104",
+      "04105"
+    ]
+  },
   "all_japan": {
     "label": "全国（47都道府県）",
     "pref_codes": [

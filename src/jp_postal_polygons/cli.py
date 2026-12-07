@@ -58,6 +58,7 @@ from jp_postal_polygons.match import (
 )
 from jp_postal_polygons.population import build_census_allocation
 from jp_postal_polygons.report import generate_reports
+from jp_postal_polygons.spatial_abr import resolve_kyoto_touri_with_abr
 from jp_postal_polygons.spatial_oaza import resolve_oaza_koaza_spatial
 from jp_postal_polygons.split_banchi import SplitPiece, run_split_banchi
 
@@ -192,6 +193,18 @@ def _run_region_pipeline(
         sources=sources,
         municipality_crosswalk=muni_crosswalk,
     )
+    crosswalk, postal_status, abr_split_pieces, abr_metrics = resolve_kyoto_touri_with_abr(
+        crosswalk=crosswalk,
+        postal_status=postal_status,
+        geometries=geometries,
+        postal_rows=postal_rows,
+        raw_dir=RAW_DIR,
+        ward_names=wards,
+        sources=sources,
+        municipality_crosswalk=muni_crosswalk,
+    )
+    if abr_split_pieces:
+        spatial_pieces = [*spatial_pieces, *abr_split_pieces]
     # 根拠不足の疑義残余 (tier3_remainder) が誤って単一郵便番号ポリゴン/人口へ流入する経路を
     # 遮断するため、未マッチ通常郵便番号が残る自治体（〇〇一円除く）の残余を隔離する。
     crosswalk, quarantine_metrics = quarantine_suspicious_remainders(
@@ -200,17 +213,7 @@ def _run_region_pipeline(
         postal_status=postal_status,
     )
     extra_pre_split_pieces = [
-        (
-            p.municipality,
-            p.postcode,
-            "split_oaza_spatial"
-            if p.split_method == "mlit_oaza_spatial_voronoi"
-            else (
-                p.split_method
-                if p.split_method in ("mlit_oaza_voronoi", "unnamed_land_remainder_fallback")
-                else "split_voronoi"
-            ),
-        )
+        (p.municipality, p.postcode, _piece_status_tier_label(p.split_method))
         for p in spatial_pieces
     ]
     postal_status = build_postal_status_records(
@@ -257,17 +260,7 @@ def _run_region_pipeline(
     # Refresh postal_status including postcodes resolved during run_split_banchi
     # (e.g., unnamed_land_oaza_split in 03215 奥州市, 23447 武豊町, 32527 知夫村, 43506 湯前町)
     extra_status_pieces = [
-        (
-            p.municipality,
-            p.postcode,
-            "split_oaza_spatial"
-            if p.split_method == "mlit_oaza_spatial_voronoi"
-            else (
-                p.split_method
-                if p.split_method in ("mlit_oaza_voronoi", "unnamed_land_remainder_fallback")
-                else "split_voronoi"
-            ),
-        )
+        (p.municipality, p.postcode, _piece_status_tier_label(p.split_method))
         for p in all_split_pieces
     ]
     postal_status = build_postal_status_records(
@@ -299,6 +292,7 @@ def _run_region_pipeline(
         "split_pieces": all_split_pieces,
         "split_metrics": split_metrics,
         "spatial_metrics": spatial_metrics,
+        "abr_metrics": abr_metrics,
         "quarantine_metrics": quarantine_metrics,
         "deferred_count": deferred_count,
         "metrics": metrics,
@@ -363,39 +357,55 @@ def _update_regions_index(current_region: RegionSpec) -> None:
 def _cmd_fetch(
     force: bool,
     include_oaza: bool = False,
+    include_abr: bool = False,
     region: str | None = None,
     pref: str | None = None,
     municipalities: list[str] | None = None,
 ) -> RegionSpec | None:
-    """Fetch raw Japan Post, e-Stat, and MLIT ISJ archives and verify manifest."""
+    """Fetch raw Japan Post, e-Stat, MLIT ISJ, and optional ABR archives and verify manifest."""
     sources = load_sources_config()
     estat_key = sources.estat_manifest_key
     mlit_key = sources.mlit_isj_raw_subdir
     oaza_key = sources.mlit_oaza_isj_raw_subdir
+    abr_town_key = sources.abr_town_raw_subdir
+    abr_pos_key = sources.abr_town_pos_raw_subdir
 
     if region or pref or municipalities:
         if pref and not region and not municipalities:
             ingest._fetch_postal(force=force, existing_manifest=ingest._load_existing_manifest())
         region_spec = _resolve_cli_region(region, pref, municipalities)
-        ingest.fetch_region(region_spec, force=force, include_oaza=include_oaza)
+        ingest.fetch_region(
+            region_spec,
+            force=force,
+            include_oaza=include_oaza,
+            include_abr=include_abr,
+        )
         verified = ingest.verify_manifest(region_spec)
-        oaza_msg = f", {oaza_key}={len(verified.get(oaza_key, {}))}" if oaza_key in verified else ""
+        extra_msg = "".join(
+            f", {key}={len(verified.get(key, {}))}"
+            for key in (oaza_key, abr_town_key, abr_pos_key)
+            if key in verified
+        )
         print(
             f"Fetch complete ({region_spec.region_id}): postal=1, "
             f"{estat_key}={len(region_spec.municipality_codes)} "
             f"(total_manifest={len(verified.get(estat_key, {}))}), "
-            f"{mlit_key}={len(region_spec.pref_codes)}{oaza_msg} (manifest verified)"
+            f"{mlit_key}={len(region_spec.pref_codes)}{extra_msg} (manifest verified)"
         )
         return region_spec
 
-    ingest.fetch_all(force=force, include_oaza=include_oaza)
+    ingest.fetch_all(force=force, include_oaza=include_oaza, include_abr=include_abr)
     verified = ingest.verify_manifest()
     estat_count = len(verified.get(estat_key, {}))
     mlit_count = len(verified.get(mlit_key, {}))
-    oaza_msg = f", {oaza_key}={len(verified.get(oaza_key, {}))}" if oaza_key in verified else ""
+    extra_msg = "".join(
+        f", {key}={len(verified.get(key, {}))}"
+        for key in (oaza_key, abr_town_key, abr_pos_key)
+        if key in verified
+    )
     print(
         f"Fetch complete (all): postal=1, {estat_key}={estat_count}, "
-        f"{mlit_key}={mlit_count}{oaza_msg} (manifest verified)"
+        f"{mlit_key}={mlit_count}{extra_msg} (manifest verified)"
     )
     return None
 
@@ -429,6 +439,19 @@ def _cmd_build(region_spec: RegionSpec) -> None:
     )
 
 
+def _piece_status_tier_label(split_method: str) -> str:
+    """Map SplitPiece.split_method to the postal_status match_tiers label."""
+    if split_method == "mlit_oaza_spatial_voronoi":
+        return "split_oaza_spatial"
+    if split_method in (
+        "mlit_oaza_voronoi",
+        "unnamed_land_remainder_fallback",
+        "abr_mlit_absorbed_town_voronoi",
+    ):
+        return split_method
+    return "split_voronoi"
+
+
 def _derive_geometry_method(match_tier_str: str, split_methods: set[str]) -> str:
     """Derive a concise geometry_method label from match tiers and split methods."""
     if split_methods:
@@ -437,6 +460,8 @@ def _derive_geometry_method(match_tier_str: str, split_methods: set[str]) -> str
         return ";".join(sorted(split_methods))
     if "tier0_override" in match_tier_str:
         return "override_direct"
+    if "tier2_abr_touri_spatial" in match_tier_str:
+        return "abr_touri_direct"
     if "tier3_remainder" in match_tier_str:
         return "remainder_direct"
     return "direct"
@@ -448,7 +473,9 @@ def _derive_confidence_level(match_tier_str: str, split_methods: set[str]) -> st
         "voronoi" in split_methods
         or "mlit_oaza_voronoi" in split_methods
         or "mlit_oaza_spatial_voronoi" in split_methods
+        or "abr_mlit_absorbed_town_voronoi" in split_methods
         or "tier2_oaza_spatial" in match_tier_str
+        or "tier2_abr_touri_spatial" in match_tier_str
     ):
         return "medium"
     if "mlit_single_postcode" in split_methods or "single_conflict_postcode" in split_methods:
@@ -652,6 +679,11 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Also fetch MLIT Oaza/Chome-level ISJ archives and record in manifest.json.",
     )
+    fetch_parser.add_argument(
+        "--include-abr",
+        action="store_true",
+        help="Also fetch Digital Agency ABR town and town position archives and record in manifest.json.",
+    )
     _add_region_selector_args(fetch_parser)
 
     build_parser = subparsers.add_parser(
@@ -673,6 +705,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--include-oaza",
         action="store_true",
         help="Also fetch MLIT Oaza/Chome-level ISJ archives and record in manifest.json.",
+    )
+    all_parser.add_argument(
+        "--include-abr",
+        action="store_true",
+        help="Also fetch Digital Agency ABR town and town position archives and record in manifest.json.",
     )
     _add_region_selector_args(all_parser)
 
@@ -738,6 +775,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         _cmd_fetch(
             force=args.force,
             include_oaza=args.include_oaza,
+            include_abr=args.include_abr,
             region=args.region,
             pref=args.pref,
             municipalities=munis,
@@ -754,6 +792,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         fetched_spec = _cmd_fetch(
             force=args.force,
             include_oaza=args.include_oaza,
+            include_abr=args.include_abr,
             region=args.region,
             pref=args.pref,
             municipalities=munis,
