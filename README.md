@@ -2,10 +2,10 @@
 
 🇯🇵 日本語 | [🇺🇸 English](README.en.md)
 
-**全国47都道府県・110,229エリアの「推定 7桁郵便番号ポリゴン」と「2020年国勢調査 推計人口・世帯数」** を無料で使えるオープンデータ（データ: **CC BY 4.0** / コード: **MIT**）です。
+**全国47都道府県・110,163エリアの「推定 7桁郵便番号ポリゴン」と「2020年国勢調査 推計人口・世帯数」** を無料で使えるオープンデータ（データ: **CC BY 4.0** / コード: **MIT**）です。
 
 - **🗺️ ブラウザで今すぐ見る（公開 Web 地図）**: **https://postal-data.kuretan-lab.com/**
-- **📦 ファイルをダウンロード（GitHub Releases `v2026.12.1`・正本）**: **https://github.com/Krekun/jp-postal-polygons/releases/tag/v2026.12.1**
+- **📦 ファイルをダウンロード（GitHub Releases `v2026.12.2`・正本）**: **https://github.com/Krekun/jp-postal-polygons/releases/tag/v2026.12.2**
 - **🤗 DuckDB / Python で直接読む（Hugging Face）**: **https://huggingface.co/datasets/Krekun/jp-postal-polygons**
 
 > ※ 本データは公的オープンデータをもとに独自ルールで推計した **非公式データ** です。商圏分析や配送エリアの概算向けであり、個別住所の配達可否判定・登記・測量等の公式用途には使えません。
@@ -49,7 +49,7 @@
 ## 3. すぐ使う（用途別2択）
 
 ### 🗺️ QGIS で地図を使う（県別 GeoJSON ZIP）
-1. [GitHub Releases (`v2026.12.1`)](https://github.com/Krekun/jp-postal-polygons/releases/tag/v2026.12.1) から **`geojson_v2026.12.1.zip`** をダウンロードして解凍します。
+1. [GitHub Releases (`v2026.12.2`)](https://github.com/Krekun/jp-postal-polygons/releases/tag/v2026.12.2) から **`geojson_v2026.12.2.zip`** をダウンロードして解凍します。
 2. 使いたい都道府県のファイル（例：愛知県なら `geojson/23.geojson.gz`）を **QGIS の地図画面にドラッグ＆ドロップ** します。
 3. 「地物情報表示」ツールでエリアをクリックすると、郵便番号と推計人口を確認できます。
 
@@ -64,22 +64,22 @@ LOAD httpfs;
 
 SELECT postal_code, municipality_code, ward_name, postal_town,
        ROUND(population_est, 1) AS pop, is_partial
-FROM read_parquet('hf://datasets/Krekun/jp-postal-polygons@v2026.12.1/japan_postal_areas.parquet')
+FROM read_parquet('hf://datasets/Krekun/jp-postal-polygons@v2026.12.2/japan_postal_areas.parquet')
 WHERE pref_code = '23'
 LIMIT 10;
 ```
 
-- **全国 GeoParquet を手元にダウンロードする場合**: [japan_postal_areas.parquet (GitHub Releases)](https://github.com/Krekun/jp-postal-polygons/releases/download/v2026.12.1/japan_postal_areas.parquet)
+- **全国 GeoParquet を手元にダウンロードする場合**: [japan_postal_areas.parquet (GitHub Releases)](https://github.com/Krekun/jp-postal-polygons/releases/download/v2026.12.2/japan_postal_areas.parquet)
 - **その他の配布ファイル一覧・チェックサム検証**:
   <details>
   <summary>全配布ファイル一覧と SHA-256 検証手順を見る</summary>
 
   | ファイル | 内容 |
   |---|---|
-  | `japan_postal_areas.parquet` | 全国 **110,229** ポリゴン（GeoParquet 1.1・WGS84・人口/世帯/信頼度/`is_partial` 付き） |
-  | `postal_census_crosswalk.parquet` | 国勢調査小地域 ⇔ 郵便番号の面積按分テーブル（**225,525行**・未配分分は `postal_code IS NULL` で保持） |
-  | `deferred_areas.parquet` | 保留・隔離した **3,952** ポリゴン（うち隔離 `unresolved_remainder` **3,686**） |
-  | `postcode_candidates.parquet` | 地図確定外・分割保留の郵便番号と参考エリアを結ぶ検索用別表（**13,603行**） |
+  | `japan_postal_areas.parquet` | 全国 **110,163** ポリゴン（GeoParquet 1.1・WGS84・人口/世帯/信頼度/`is_partial` 付き） |
+  | `postal_census_crosswalk.parquet` | 国勢調査小地域 ⇔ 郵便番号の面積按分テーブル（**225,514行**・未配分分は `postal_code IS NULL` で保持） |
+  | `deferred_areas.parquet` | 保留・隔離した **4,020** ポリゴン（うち隔離 `unresolved_remainder` **3,686**） |
+  | `postcode_candidates.parquet` | 地図確定外・分割保留の郵便番号と参考エリアを結ぶ検索用別表（**13,761行**） |
   | `geojson/{01..47}.geojson.gz` | 都道府県別の gzip 圧縮 GeoJSON（主地図エリア） |
   | `deferred_geojson/{01..47}.geojson.gz` | 都道府県別の gzip 圧縮 GeoJSON（点線表示用の保留・隔離エリア） |
   | `views.sql` / `metadata.json` / `accuracy_report.md` | DuckDB 分析用ビュー定義・品質チェック結果・日本語精度レポート |
@@ -88,12 +88,12 @@ LIMIT 10;
   # リリースアセット全体の SHA-256 検証
   sha256sum -c SHA256SUMS.txt
 
-  # dist/v2026.12.1/ へ展開して 103 ファイルを検証
-  mkdir -p dist/v2026.12.1
-  cp japan_postal_areas.parquet postal_census_crosswalk.parquet dist/v2026.12.1/
-  unzip -o geojson_v2026.12.1.zip -d dist/v2026.12.1/
-  unzip -o extras_v2026.12.1.zip -d dist/v2026.12.1/
-  (cd dist/v2026.12.1 && sha256sum -c dist_checksums.sha256)
+  # dist/v2026.12.2/ へ展開して 103 ファイルを検証
+  mkdir -p dist/v2026.12.2
+  cp japan_postal_areas.parquet postal_census_crosswalk.parquet dist/v2026.12.2/
+  unzip -o geojson_v2026.12.2.zip -d dist/v2026.12.2/
+  unzip -o extras_v2026.12.2.zip -d dist/v2026.12.2/
+  (cd dist/v2026.12.2 && sha256sum -c dist_checksums.sha256)
   ```
   </details>
 
@@ -104,8 +104,8 @@ LIMIT 10;
 1. **地図上の空白や点線は「人が住んでいない（人口ゼロ）」という意味ではありません**（高層ビル・通り名型・2020年以降の新設町・誤混入防止の隔離エリアなどが含まれます）。
 2. **市区町村全体の合計人口と合わせる時は、必ず未配分分（`postal_code IS NULL`）も足してください。**
 3. **カバー率 3つの数字の違い**（全国 `utf_ken_all` ユニーク郵便番号 **120,882件** に対する割合）：
-   - **全体カバー率 `91.19%`**（`110,229 ÷ 120,882`）：すべての郵便番号を分母にした素の割合
-   - **高層ビル除外 `93.86%` 相当** / **解決可能カバー率 `93.86%`**：2D地図に描けない高層ビルの階別専用番号（3,437件）等を分母から除いた実用ベース
+   - **全体カバー率 `91.13%`**（`110,163 ÷ 120,882`）：すべての郵便番号を分母にした素の割合
+   - **高層ビル除外 `93.80%` 相当** / **解決可能カバー率 `93.81%`**：2D地図に描けない高層ビルの階別専用番号（3,437件）等を分母から除いた実用ベース
 
 ---
 
@@ -120,11 +120,11 @@ LIMIT 10;
 ### 決定論的マッチングと色ルール
 「似ている地名」の曖昧一致（ファジーマッチ）は行わず、確定できない場所は無理に塗らず「点線エリア」として隔離しています。詳しくは [docs/special-rules-catalog.md](docs/special-rules-catalog.md) をご覧ください。
 
-### 全国ビルド結果（`v2026.12.1` 実測サマリー）
+### 全国ビルド結果（`v2026.12.2` 実測サマリー）
 - **対象自治体数**: 1,892（47都道府県、主地図 1,890 ＋ 全件隔離 2 ＝ 欠落 0）
-- **主出力エリア数**: 110,229 ポリゴン（うち `is_partial=true` 1,186件、総面積 `359,648.68 km²`）
-- **推計人口（2020年）**: 割当済 `125,440,230.7 人`（`99.44%`） / 未配分 `705,845.3 人`（`0.56%`、合計ズレ 0件）
-- **保留・隔離ポリゴン（点線）**: 3,952 ポリゴン（うち隔離 3,686）
+- **主出力エリア数**: 110,163 ポリゴン（うち `is_partial=true` 1,146件、総面積 `357,990.48 km²`）
+- **推計人口（2020年）**: 割当済 `125,399,836.5 人`（`99.41%`） / 未配分 `746,239.5 人`（`0.59%`、合計ズレ 0件）
+- **保留・隔離ポリゴン（点線）**: 4,020 ポリゴン（うち隔離 3,686）
 
 ### ローカル HTTP サーバーで全3画面を開く
 ```bash
@@ -150,8 +150,8 @@ docker run --rm --network none \
   -v "${PWD}/data:/app/data:ro" \
   -v "${PWD}/dist:/app/dist" \
   jp-postal-polygons:latest export-dist \
-  --region all_japan --version v2026.12.1 \
-  --out-dir /app/dist/v2026.12.1 \
+  --region all_japan --version v2026.12.2 \
+  --out-dir /app/dist/v2026.12.2 \
   --row-group-size 8192 --enforce-quality-gate
 ```
 

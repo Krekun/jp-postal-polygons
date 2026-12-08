@@ -45,6 +45,8 @@
 - [x] `3770434` のような未解決兄弟ありの `19.0b` catchall-only 確定が抑止され、保留へ統一されること
 - [x] パターンC①②（例：一関市 `中里（その他）`）や京都市 `20.0a` 単一収束など正当なケースが壊れないこと
 - [x] `high` に `is_partial=True` や保留競合ありエリアが混入せず、`quality_flags` が Parquet / GeoJSON に反映されること
+- [x] `accuracy_report.md` に 30秒要約・日本語ラベル・都道府県名・品質ゲート解説が入り、利用者が直感的に読めること
+- [x] `v2026.12.2` 全国全件ビルド（品質ゲート 7/7 PASS）および README / Viewer / ステージング数値が同期されていること
 - [x] `pytest` / `ruff` / `ty` がすべてパスし、`docs/special-rules-catalog.md` にルールが記録されていること
 ```
 
@@ -54,7 +56,7 @@
 
 **タイトル**
 ```text
-fix: MLIT 19.0b catchall 単独確定の未解決兄弟ガードと信頼度・網羅性の明確分離（S-14 / P-5）
+fix: 19.0b catchall 単独確定の抑止・信頼度/網羅性の明確分離・accuracy_report 刷新（v2026.12.2）
 ```
 
 **本文**
@@ -63,8 +65,6 @@ Closes #<issue-number>
 
 ## 概要
 `3770434`（群馬県吾妻郡中之条町 山田（その他））型の「MLIT `19.0b` 大字代表点 1点だけで 1ポリゴンだけ確定し、横に保留ポリゴンが残る／未割当小字を丸呑みする」挙動を抑止し、完全確定（`high`）と空間推定・一部収録（`medium`）・暫定/要注意（`low`）をデータおよび地図ビューア上で明確に区別できるようにしました。
-
-GPT-6.2-Astra（Codex）による設計レビュー結果を反映しています（アーカイブ：`docs/reviews/2026-12-08-confidence-partial-distinction/`）。
 
 ## 主な変更点
 - **Layer 1（`src/jp_postal_polygons/split_banchi.py` / S-14）**
@@ -80,6 +80,14 @@ GPT-6.2-Astra（Codex）による設計レビュー結果を反映していま�
 - **Layer 3（`viewer/release.html`）**
   - `#colorMode` に `信頼度（A/B/C）` を追加。
   - 選択カードで信頼度バッジ（A/B/C）と網羅性バッジ（`一部収録` / `全域収録`）を分離表示し、`quality_flags` に応じた日本語理由を表示。
+- **精度レポートの全面刷新（`src/jp_postal_polygons/exporter.py`）**
+  - `_write_accuracy_report()` を刷新し、冒頭に「このレポートの要点（30秒で分かるポイント）」・用語集を追加。
+  - 85行以上あったセミコロン結合の手法一覧を根拠の強さに応じた6分類＋信頼度 `high`/`medium`/`low` 解説へ整理し、生の組み合わせ表や全指標は `<details>` に格納。
+  - 保存則・重なり検査・品質ゲートに「何を確かめ、何を防ぐのか」の日本語説明を追加し、都道府県別サマリーに県名（`01 北海道`〜`47 沖縄県`）と全国合計行を追加。
+  - `scripts/package_release.py` が参照する `` `postal_coverage_pct`: **91.13** `` 等の機械可読形式は維持。
+- **全国ビルド `v2026.12.2` 反映・ドキュメント・ガードレール**
+  - `README.md`, `README.en.md`, `viewer/guide.html`, `viewer/release.html`, `viewer/unmapped.html`, `viewer/unmapped_data.js`, `wrangler.jsonc`, `scripts/package_release.py`, `tests/test_release_packaging.py` を `v2026.12.2` および最新実測値へ更新。
+  - `AGENTS.md` にビルド・梱包前後のブランチ／`HEAD`・`metadata.json` (`git_commit`) 突合ルールを追記。
 - **テスト・ドキュメント**
   - `tests/test_confidence_and_partial_guard.py` を追加（中之条町 `3770434` 抑止、一関市パターンC①維持、信頼度判定・混合アグリゲート、`exporter.py` の `quality_flags` union）。
   - `docs/special-rules-catalog.md` に `S-14`・`P-5` を追記。
@@ -94,10 +102,12 @@ GPT-6.2-Astra（Codex）による設計レビュー結果を反映していま�
 
 ## 検証結果（実データビルド Before `v2026.12.1` vs After 含む）
 ### 1. 単体・結合テスト / 静的解析
-- `uv run pytest tests/test_confidence_and_partial_guard.py tests/test_split_banchi.py tests/test_release_packaging.py tests/test_phase1_exporter.py -v`：**22 passed**
+- `uv run pytest -v`：**232 passed**（`accuracy_report.md` 刷新前の全件テスト）
+- `uv run pytest tests/test_release_packaging.py tests/test_confidence_and_partial_guard.py -v`：**16 passed**（最終編集後）
 - `uvx ruff check .`：**0 errors**
 - `uvx ruff format --check .`：**0 diffs**
 - `uvx ty check`：**0 errors**
+- `uv run python scripts/publish_hf.py --staging-dir dist/release-staging/v2026.12.2/huggingface --tag v2026.12.2 --dry-run`：**PASS**（12 files / 279.65 MiB）
 
 ### 2. 実データビルド前後差分（`jp-postal fetch --include-oaza` → `jp-postal export-dist`）
 - **群馬県全域（`--pref 10`、35自治体）**：`areas=1,440→1,437`, `deferred=8→11`, `overlaps=0 (0 m2)`, `conservation_violations=0`
@@ -116,6 +126,12 @@ GPT-6.2-Astra（Codex）による設計レビュー結果を反映していま�
 - **京都市（`--region kyoto_city`、11区）**：`areas=4,640`（変化なし）, `deferred=92`（変化なし）, `overlaps=0 (0 m2)`, `conservation_violations=0`
   - `20.0a` 街区点単一収束・ABR 通り名解決を維持しつつ、`high & is_partial=True`：`1件 → 0件`
 
-## 残作業（全国リリース時）
-- 次回全国47都道府県一括ビルド（`all_japan`）時に全県の集計値（`confidence_level` 分布・`deferred_areas` 増減）を更新する。
+### 3. 全国 47都道府県一括ビルド前後差分（`v2026.12.1` → `v2026.12.2`）
+- **主出力エリア数**：`110,229` → **`110,163`**（`-66`、うち `is_partial=true`: `1,186` → **`1,146`**）
+- **信頼度内訳**：
+  - `high`: `101,155` → **`100,669`**（`-486`）
+  - `medium`: `8,644` → **`8,846`**（`+202`）
+  - `low`: `430` → **`648`**（`+218`）
+- **保留・未解決ポリゴン**：`3,952` → **`4,020`**（`+68`、うち `banchi_split_unresolvable`: `261` → `329`）
+- **品質ゲート**：**7/7 PASS**（`conservation_violations=0`, `same_municipality_overlap_pair_count=0`, `postal_resolvable_coverage_pct=93.81%`）
 ```

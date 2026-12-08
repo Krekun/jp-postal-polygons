@@ -72,7 +72,7 @@
     </nav>
     <div class="topbar-links" aria-label="外部リンク">
       <a class="topbar-ext" href="https://github.com/Krekun/jp-postal-polygons" target="_blank" rel="noopener noreferrer">GitHub</a>
-      <a class="topbar-ext" href="https://github.com/Krekun/jp-postal-polygons/releases/tag/v2026.12.1" target="_blank" rel="noopener noreferrer">配布データ</a>
+      <a class="topbar-ext" href="https://github.com/Krekun/jp-postal-polygons/releases/tag/v2026.12.2" target="_blank" rel="noopener noreferrer">配布データ</a>
       <a class="topbar-ext" href="https://huggingface.co/datasets/Krekun/jp-postal-polygons" target="_blank" rel="noopener noreferrer">HF Datasets</a>
     </div>
   </header>
@@ -210,7 +210,7 @@
     confLow: tok("--conf-low", "#dc2626")
   };
 
-  const DIST_ROOT = isPublicSite ? "dist/v2026.12.1" : "../dist/v2026.12.1";
+  const DIST_ROOT = isPublicSite ? "dist/v2026.12.2" : "../dist/v2026.12.2";
   const map = L.map("map", { preferCanvas: true }).setView([35.68, 139.76], 11);
   L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
@@ -574,7 +574,7 @@
     } catch (err) {
       const hint = isPublicSite
         ? "<br>一時的な通信エラーの可能性があります。しばらく待って再読み込みしてください。"
-        : "<br>ローカルHTTPサーバー経由で開き、<code>dist/v2026.12/metadata.json</code> が存在するか確認してください。";
+        : "<br>ローカルHTTPサーバー経由で開き、<code>dist/v2026.12.2/metadata.json</code> が存在するか確認してください。";
       showError(`metadata.json の読み込みに失敗しました: ${esc(err?.message || String(err))}${hint}`);
     }
   }

@@ -28,7 +28,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-DEFAULT_VERSION = "v2026.12.1"
+DEFAULT_VERSION = "v2026.12.2"
 DEFAULT_MANIFEST = Path("data/manifest.json")
 DEFAULT_POSTAL_ZIP = Path("data/raw/utf_ken_all.zip")
 DEFAULT_VIEWER_DIR = Path("viewer")
