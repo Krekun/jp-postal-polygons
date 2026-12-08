@@ -634,7 +634,7 @@ def test_wrangler_jsonc_is_valid() -> None:
     data = json.loads(wrangler_path.read_text(encoding="utf-8"))
     assert data["name"] == "jp-postal-polygons-site"
     assert data["workers_dev"] is False
-    assert data["assets"]["directory"] == "dist/release-staging/v2026.12.1/site"
+    assert data["assets"]["directory"] == "dist/release-staging/v2026.12.2/site"
     assert data["assets"]["not_found_handling"] == "404-page"
     assert data["assets"]["html_handling"] == "auto-trailing-slash"
     assert data["routes"] == [{"pattern": "postal-data.kuretan-lab.com", "custom_domain": True}]

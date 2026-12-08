@@ -427,7 +427,14 @@ def _build_areas_table(
             )
             allocation_method = str(stats.allocation_method or "")
             geometry_method = str(entry.get("geometry_method") or stats.geometry_method or "")
-            quality_flags = str(stats.quality_flags or "")
+            merged_flags = {
+                f.strip()
+                for raw in (stats.quality_flags, entry.get("quality_flags"))
+                if raw
+                for f in str(raw).split(";")
+                if f.strip()
+            }
+            quality_flags = ";".join(sorted(merged_flags))
             source_area_count = int(stats.source_area_count)
         else:
             area_m2 = round(geodesic_area_m2(multi_geom), 4)
@@ -504,6 +511,7 @@ def _build_areas_table(
                     "postal_code": postal_code,
                     "postal_town": postal_town,
                     "pref_code": pref_code,
+                    "quality_flags": quality_flags,
                     "source_area_count": source_area_count,
                     "ward_name": ward_name,
                 },
@@ -1337,6 +1345,465 @@ def _format_scalar(value: Any) -> str:
     return str(value)
 
 
+# ---------------------------------------------------------------------------
+# accuracy_report.md 用の定数・ヘルパー（_format_scalar の直後に配置）
+# 必要な import（Counter / Mapping / Sequence / Path / Any / pa）は exporter.py に既存。
+# ---------------------------------------------------------------------------
+
+_PREF_NAMES: dict[str, str] = {
+    "01": "北海道",
+    "02": "青森県",
+    "03": "岩手県",
+    "04": "宮城県",
+    "05": "秋田県",
+    "06": "山形県",
+    "07": "福島県",
+    "08": "茨城県",
+    "09": "栃木県",
+    "10": "群馬県",
+    "11": "埼玉県",
+    "12": "千葉県",
+    "13": "東京都",
+    "14": "神奈川県",
+    "15": "新潟県",
+    "16": "富山県",
+    "17": "石川県",
+    "18": "福井県",
+    "19": "山梨県",
+    "20": "長野県",
+    "21": "岐阜県",
+    "22": "静岡県",
+    "23": "愛知県",
+    "24": "三重県",
+    "25": "滋賀県",
+    "26": "京都府",
+    "27": "大阪府",
+    "28": "兵庫県",
+    "29": "奈良県",
+    "30": "和歌山県",
+    "31": "鳥取県",
+    "32": "島根県",
+    "33": "岡山県",
+    "34": "広島県",
+    "35": "山口県",
+    "36": "徳島県",
+    "37": "香川県",
+    "38": "愛媛県",
+    "39": "高知県",
+    "40": "福岡県",
+    "41": "佐賀県",
+    "42": "長崎県",
+    "43": "熊本県",
+    "44": "大分県",
+    "45": "宮崎県",
+    "46": "鹿児島県",
+    "47": "沖縄県",
+}
+
+# match_tier / match_method / 保留理由トークン → (日本語名, 説明)
+_TIER_LABELS: dict[str, tuple[str, str]] = {
+    "tier0_override": ("手動ルールで確定", "個別ルール（`config/`）で郵便番号を明示指定"),
+    "tier1_exact": ("名称が完全一致", "郵便番号の町域名と国勢調査の小地域名がそのまま一致"),
+    "tier2_chome_parent": ("丁目→町名で照合", "「○○1丁目」を丁目指定のない郵便町域「○○」に対応"),
+    "tier2_chome_expand": (
+        "丁目指定を展開して照合",
+        "「○○（1〜3丁目）」のような丁目指定を展開して対応",
+    ),
+    "tier2_other_chome": (
+        "「その他」丁目へ割当",
+        "個別指定のない丁目を同じ町名の「（その他）」番号へ対応",
+    ),
+    "tier2_oaza_parent": ("字→大字名で照合", "小字・字単位の小地域を親の大字名で対応"),
+    "tier2_group_prefix_strip": (
+        "国勢調査側の冠称を外して照合",
+        "小地域名に付く旧町村名などの冠称を外して対応",
+    ),
+    "tier2_postal_prefix_strip": (
+        "郵便側の冠称を外して照合",
+        "郵便町域名に付く旧町村名（例: 坂井市「丸岡町山口」）を外して対応",
+    ),
+    "tier2_relaxed_norm": (
+        "表記ゆれを補正して照合",
+        "異体字・旧字体・「ヶ/ケ」等の表記ゆれを吸収して対応",
+    ),
+    "tier2_direction_filter": ("方角表記で照合", "「○○（東）」のような方角付き町域を方角で対応"),
+    "tier2_oaza_spatial": (
+        "大字内の位置で判定",
+        "大字内の位置参照点（国土交通省）から郵便番号を空間判定",
+    ),
+    "tier2_abr_touri_spatial": (
+        "通り名住所を位置で判定",
+        "京都市の通り名住所をアドレス・ベース・レジストリ代表点で空間判定",
+    ),
+    "oaza_spatial_split": ("大字を空間分割", "1つの大字を位置参照点で分割し複数の郵便番号へ割当"),
+    "split_oaza_spatial": ("大字を空間分割", "1つの大字を位置参照点で分割し複数の郵便番号へ割当"),
+    "split_voronoi": ("番地点でボロノイ分割", "番地レベルの位置参照点からボロノイ図で小地域を分割"),
+    "abr_mlit_absorbed_town_voronoi": (
+        "統合町名をボロノイ分割",
+        "統廃合された町名の範囲を位置参照点でボロノイ分割",
+    ),
+    "tier3_remainder": (
+        "残余番号へ割当",
+        "照合できなかった小地域を市区町村の「以下に掲載がない場合」番号へ割当",
+    ),
+    "banchi_split_deferred": (
+        "番地分割待ちで保留",
+        "番地ごとに郵便番号が分かれるため、番地分割処理へ回した",
+    ),
+    "banchi_split_unresolvable": (
+        "番地分割できず保留",
+        "番地分割を試みたが郵便番号の境界を特定できなかった",
+    ),
+    "homonym_touri_deferred": (
+        "通り名住所で保留",
+        "京都市の通り名住所など、同じ町名に複数の番号があり境界を定義できない",
+    ),
+    "unresolved_remainder": (
+        "未照合として隔離",
+        "照合できず、残余番号への誤った吸い込みを防ぐため主データから隔離",
+    ),
+    "excluded_no_name": ("町名なしで対象外", "町丁・字名を持たない小地域（湖沼・無名地など）"),
+}
+
+_POSTAL_STATUS_LABELS: dict[str, tuple[str, str]] = {
+    "matched": ("対応づけ済み", "ポリゴンを生成できた行"),
+    "partial_banchi_split": (
+        "一部のみ対応",
+        "番地分割で、町域の一部の番地だけポリゴンに対応できた行",
+    ),
+    "banchi_split_deferred": (
+        "番地分割で保留",
+        "番地ごとに番号が分かれ、境界を確定できず保留した行",
+    ),
+    "building_floor_excluded": (
+        "ビル階層番号（対象外）",
+        "高層ビルの階ごとの番号。敷地はビル本体と同じため独自ポリゴンを作らない",
+    ),
+    "homonym_touri_deferred": (
+        "通り名住所で保留",
+        "京都市の通り名住所など、境界を原理的に定義できない行",
+    ),
+    "unmatched": ("対応先なし", "対応する国勢調査の小地域が見つからなかった行"),
+}
+
+# (キー, 表示名, どういうエリアか, 使い方の目安) — cli._derive_confidence_level と対応
+_CONFIDENCE_GUIDE: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "high",
+        "高",
+        "町域名と小地域名が（表記ゆれ補正を含めて）対応し、国勢調査の小地域境界をそのまま使用",
+        "地図表示・市区町村内の集計にそのまま使える",
+    ),
+    (
+        "medium",
+        "中",
+        "位置参照点からの空間分割（ボロノイ）、町域の一部のみ対応、近隣に保留ポリゴンがある等、推定を含む",
+        "境界線は目安。境界付近の個別住所の判定には使わない",
+    ),
+    (
+        "low",
+        "低",
+        "残余番号への割当、無名地・離島フォールバック、単一の参照点のみで確定し同町名の兄弟番号が未配置など、根拠が弱い",
+        "参考程度。利用時は `quality_flags` を併せて確認",
+    ),
+)
+
+# 手法の大分類。上ほど「推定の度合いが強い」。1エリアに複数手法が混在する場合は先にヒットした分類へ計上。
+_MATCH_CATEGORIES: tuple[tuple[str, str, frozenset[str]], ...] = (
+    (
+        "残余番号への割当",
+        "照合できなかった小地域を「以下に掲載がない場合」番号へ割当",
+        frozenset({"tier3_remainder"}),
+    ),
+    (
+        "番地・空間分割",
+        "位置参照点（番地・大字）を使って小地域を空間的に分割・判定",
+        frozenset(
+            {
+                "split_oaza_spatial",
+                "split_voronoi",
+                "oaza_spatial_split",
+                "tier2_oaza_spatial",
+                "tier2_abr_touri_spatial",
+                "abr_mlit_absorbed_town_voronoi",
+            }
+        ),
+    ),
+    (
+        "特別ルール（手動指定）",
+        "データ上の例外を個別ルールで確定（`docs/special-rules-catalog.md` に記録）",
+        frozenset({"tier0_override"}),
+    ),
+    (
+        "丁目・大字フォールバック",
+        "丁目や字を親の町名・大字名にまとめて照合",
+        frozenset(
+            {
+                "tier2_chome_parent",
+                "tier2_chome_expand",
+                "tier2_other_chome",
+                "tier2_oaza_parent",
+                "tier2_direction_filter",
+            }
+        ),
+    ),
+    (
+        "表記ゆれ・冠称の補正",
+        "異体字・旧町村名の冠称などの差を吸収して照合",
+        frozenset({"tier2_relaxed_norm", "tier2_group_prefix_strip", "tier2_postal_prefix_strip"}),
+    ),
+    ("完全一致", "郵便町域名と小地域名がそのまま一致", frozenset({"tier1_exact"})),
+)
+
+_GEOMETRY_CATEGORIES: tuple[tuple[str, str, frozenset[str]], ...] = (
+    (
+        "無名地・離島フォールバック",
+        "参照点のない離島等を自治体の単一番号へ割当",
+        frozenset({"unnamed_land_remainder_fallback"}),
+    ),
+    (
+        "単一参照点で確定",
+        "小地域内の参照点が1つの郵便番号のみを示すため、その番号で確定",
+        frozenset({"mlit_single_postcode", "single_conflict_postcode"}),
+    ),
+    (
+        "ボロノイ分割",
+        "位置参照点からボロノイ図で小地域を分割",
+        frozenset(
+            {
+                "voronoi",
+                "mlit_oaza_voronoi",
+                "mlit_oaza_spatial_voronoi",
+                "abr_mlit_absorbed_town_voronoi",
+            }
+        ),
+    ),
+    (
+        "小地域境界をそのまま使用",
+        "国勢調査の小地域ポリゴンをそのまま（または結合して）使用",
+        frozenset({"direct", "override_direct", "remainder_direct", "abr_touri_direct"}),
+    ),
+)
+
+_ALLOCATION_LABELS: dict[str, tuple[str, str]] = {
+    "direct": ("そのまま計上", "小地域の人口・世帯数を按分せずそのまま計上"),
+    "area_weighted": ("面積按分", "小地域を分割した面積の比率で人口・世帯数を按分"),
+    "area_weighted;direct": ("混在", "そのまま計上と面積按分の両方を含む"),
+}
+
+_POPULATION_METRIC_LABELS: dict[str, str] = {
+    "conservation_checked_units": "保存則を検査した小地域数",
+    "conservation_violations": "保存則違反の件数",
+    "crosswalk_row_count": "小地域×郵便番号の対応行数",
+    "kigo_e_anomalies": "飛び地データ（KIGO_E）異常の件数",
+    "multi_part_kigo_e_units": "飛び地で複数ポリゴンに分かれた小地域数",
+    "postal_area_count": "郵便番号エリア数",
+    "quarantined_remainder_features": "隔離した未照合小地域数",
+    "quarantined_remainder_municipalities": "未照合小地域がある市区町村数",
+    "quarantined_remainder_population": "隔離した未照合小地域の人口",
+    "remainder_leaked_features": "残余番号へ誤流入した小地域数",
+    "remainder_leaked_population": "残余番号へ誤流入した人口",
+    "total_allocated_households": "郵便番号エリアへ配分した世帯数",
+    "total_allocated_population": "郵便番号エリアへ配分した人口",
+    "total_census_units": "国勢調査小地域の総数",
+    "total_source_households": "国勢調査の総世帯数（入力）",
+    "total_source_population": "国勢調査の総人口（入力）",
+    "total_unallocated_households": "未配分の世帯数",
+    "total_unallocated_population": "未配分の人口",
+}
+
+_OVERLAP_METRIC_LABELS: dict[str, str] = {
+    "checked_count": "検査したポリゴン数",
+    "overlap_pair_count": "重なりのあるペア数（合計）",
+    "total_overlap_area_m2": "重なり面積の合計 (m²)",
+    "max_overlap_area_m2": "最大の重なり面積 (m²)",
+    "same_municipality_overlap_pair_count": "同一市区町村内の重なりペア数",
+    "same_municipality_overlap_area_m2": "同一市区町村内の重なり面積 (m²)",
+    "cross_municipality_overlap_pair_count": "市区町村をまたぐ重なりペア数",
+    "cross_municipality_overlap_area_m2": "市区町村をまたぐ重なり面積 (m²)",
+    "examples": "重なりの大きい例",
+}
+
+_QUALITY_CHECK_LABELS: dict[str, tuple[str, str]] = {
+    "missing_municipalities_zero": (
+        "欠落市区町村ゼロ",
+        "対象のすべての市区町村が出力に含まれている",
+    ),
+    "invalid_features_zero": ("不正な形状ゼロ", "自己交差など GIS で扱えない不正ポリゴンがない"),
+    "same_muni_overlap_zero": (
+        "同一市区町村内の重なりゼロ",
+        "同じ市区町村の郵便番号エリア同士が重なっていない",
+    ),
+    "conservation_violations_zero": (
+        "人口保存則の違反ゼロ",
+        "各小地域で、配分した人口の合計が元の人口と一致する",
+    ),
+    "kigo_e_anomalies_zero": (
+        "飛び地データ異常ゼロ",
+        "飛び地を持つ小地域で人口の二重計上・欠落がない",
+    ),
+    "remainder_leaked_zero": (
+        "残余番号への誤流入ゼロ",
+        "照合できなかった人口が「その他」番号へ誤って流れていない",
+    ),
+    "all_japan_resolvable_coverage": (
+        "全国カバー率が基準以上",
+        "境界を定義可能な郵便番号のうちポリゴン化できた割合",
+    ),
+}
+
+# NOTE: scripts/package_release.py::_extract_metrics_summary() が
+#       r"`{key}`:\s*\*\*([0-9.]+)\*\*" で抽出するため、出力書式を変えないこと。
+_MACHINE_READABLE_KEYS: tuple[tuple[str, str], ...] = (
+    ("postal_unique_postcodes", "郵便番号の総数（重複除く）"),
+    ("postal_polygons_generated", "ポリゴンを生成した郵便番号数"),
+    ("postal_coverage_pct", "カバー率・全体（%）"),
+    ("postal_non_building_coverage_pct", "カバー率・ビル階層番号を除く（%）"),
+    ("postal_resolvable_coverage_pct", "カバー率・境界を定義可能な番号のみ（%）"),
+)
+
+_EMPTY_PREF_STATS: dict[str, Any] = {
+    "munis": frozenset(),
+    "polygons": 0,
+    "area_m2": 0.0,
+    "pop": 0.0,
+    "hh": 0.0,
+}
+
+
+def _as_float(value: Any) -> float:
+    """Coerce a metric value to float (non-numeric values become 0.0)."""
+    if isinstance(value, (int, float)):
+        return float(value)
+    try:
+        return float(str(value))
+    except ValueError:
+        return 0.0
+
+
+def _pct_text(part: float, whole: float) -> str:
+    """Format part/whole as a percentage string with one decimal place."""
+    return f"{part / whole * 100:.1f}%" if whole else "-"
+
+
+def _approx_jp(value: float, unit: str = "") -> str:
+    """Format large numbers with Japanese 万/億 units for at-a-glance reading."""
+    if abs(value) >= 100_000_000:
+        return f"約{value / 100_000_000:,.2f}億{unit}"
+    if abs(value) >= 10_000:
+        return f"約{value / 10_000:,.1f}万{unit}"
+    return f"{value:,.0f}{unit}"
+
+
+def _labeled(key: str, labels: Mapping[str, tuple[str, str]]) -> tuple[str, str]:
+    """Return ("日本語名（`key`）", 説明) for a raw category key."""
+    if not key:
+        return "（未設定）", "-"
+    name, desc = labels.get(key, ("", "説明未登録"))
+    return (f"{name}（`{key}`）" if name else f"`{key}`"), desc
+
+
+def _split_tokens(value: Any) -> frozenset[str]:
+    """Split a semicolon-joined method string into a token set."""
+    return frozenset(t.strip() for t in str(value or "").split(";") if t.strip())
+
+
+def _classify_method(value: Any, categories: Sequence[tuple[str, str, frozenset[str]]]) -> str:
+    """Return the first (= most estimation-heavy) category whose tokens intersect *value*."""
+    tokens = _split_tokens(value)
+    for label, _desc, keys in categories:
+        if tokens & keys:
+            return label
+    return "その他・未分類"
+
+
+def _pref_label(pref: str) -> str:
+    """Return e.g. '01 北海道'."""
+    name = _PREF_NAMES.get(pref, "")
+    return f"{pref} {name}" if name else pref
+
+
+def _area_label(label: Any) -> str:
+    """Format an overlap label 'MMMMM:PPPPPPP' as '宮崎県 45209 / 〒889-4162'."""
+    muni, _, postcode = str(label).partition(":")
+    pc = f"〒{postcode[:3]}-{postcode[3:]}" if len(postcode) == 7 else postcode
+    pref = _PREF_NAMES.get(muni[:2], muni[:2])
+    return f"{pref} {muni} / {pc}"
+
+
+def _pass_mark(passed: bool) -> str:
+    """Return a human-readable pass/fail mark."""
+    return "✅ 合格" if passed else "❌ 不合格"
+
+
+def _format_gate_value(value: Any) -> str:
+    """Format a quality-gate actual value (dicts become 'k=v, k=v')."""
+    if isinstance(value, Mapping):
+        return ", ".join(f"{k}={_format_scalar(v)}" for k, v in value.items())
+    return _format_scalar(value)
+
+
+def _quality_check_label(name: str) -> tuple[str, str]:
+    """Japanese label/description for a quality-gate check (region-specific checks included)."""
+    if name in _QUALITY_CHECK_LABELS:
+        return _QUALITY_CHECK_LABELS[name]
+    if name.endswith("_areas_min"):
+        return (
+            "地域サンプルのエリア数が基準以上",
+            "検証用地域の郵便番号エリア数が下限を下回っていない",
+        )
+    return (name, "説明未登録")
+
+
+def _category_table(
+    values: Sequence[Any],
+    categories: Sequence[tuple[str, str, frozenset[str]]],
+    total: int,
+) -> list[str]:
+    """Render an aggregated category table (strong-evidence first) for a method column."""
+    counts: Counter[str] = Counter(_classify_method(v, categories) for v in values)
+    rows = ["| 分類 | 内容 | 件数 | 割合 |", "|---|---|---:|---:|"]
+    for label, desc, _keys in reversed(categories):
+        if counts.get(label):
+            rows.append(
+                f"| {label} | {desc} | {counts[label]:,} | {_pct_text(counts[label], total)} |"
+            )
+    other = counts.get("その他・未分類", 0)
+    if other:
+        rows.append(
+            f"| その他・未分類 | 上記に該当しない手法 | {other:,} | {_pct_text(other, total)} |"
+        )
+    return rows
+
+
+def _raw_combo_details(summary: str, column: str, counter: Counter[str]) -> list[str]:
+    """Render a collapsible table listing every raw method combination."""
+    rows = [
+        "<details>",
+        f"<summary>{summary}</summary>",
+        "",
+        f"| 組み合わせ（`{column}`） | 件数 |",
+        "|---|---:|",
+    ]
+    rows.extend(f"| `{key or '-'}` | {counter[key]:,} |" for key in sorted(counter))
+    rows.extend(["", "</details>"])
+    return rows
+
+
+def _count_table(
+    header: str,
+    counter: Counter[str],
+    labels: Mapping[str, tuple[str, str]],
+) -> list[str]:
+    """Render '| 区分 | 説明 | 件数 | 割合 |' rows sorted by count desc, then key."""
+    total = sum(counter.values())
+    rows = [header, "|---|---|---:|---:|"]
+    for key in sorted(counter, key=lambda k: (-counter[k], k)):
+        label, desc = _labeled(key, labels)
+        rows.append(f"| {label} | {desc} | {counter[key]:,} | {_pct_text(counter[key], total)} |")
+    return rows
+
+
 def _write_accuracy_report(
     out_path: Path,
     dataset_version: str,
@@ -1384,6 +1851,8 @@ def _write_accuracy_report(
     deferred_by_tier: Counter[str] = Counter(deferred_table["match_tier"].to_pylist())
     cw_tier_counts: Counter[str] = Counter(rec.match_tier for rec in crosswalk)
     ps_status_counts: Counter[str] = Counter(rec.status for rec in postal_status)
+    conf_counts: Counter[str] = Counter(str(c or "") for c in conf_levels)
+    alloc_counts: Counter[str] = Counter(str(a or "") for a in alloc_methods)
 
     total_polygons = areas_table.num_rows
     total_munis = len(set(muni_codes))
@@ -1391,151 +1860,441 @@ def _write_accuracy_report(
     total_area_km2 = sum(float(a or 0.0) for a in areas_m2) / 1_000_000.0
     total_pop_est = sum(float(p) for p in pops if p is not None)
     total_hh_est = sum(float(h) for h in hhs if h is not None)
+    total_deferred = deferred_table.num_rows
 
+    overall: Mapping[str, Any] = {}
+    if overall_metrics:
+        section = overall_metrics.get("overall", overall_metrics)
+        if isinstance(section, Mapping):
+            overall = section
+
+    ps = population_summary
+    src_pop = _as_float(ps.get("total_source_population", 0))
+    src_hh = _as_float(ps.get("total_source_households", 0))
+    alloc_pop = _as_float(ps.get("total_allocated_population", total_pop_est))
+    alloc_hh = _as_float(ps.get("total_allocated_households", total_hh_est))
+    unalloc_pop = _as_float(ps.get("total_unallocated_population", 0))
+    unalloc_hh = _as_float(ps.get("total_unallocated_households", 0))
+    quarantined_pop = _as_float(ps.get("quarantined_remainder_population", 0))
+    violations = int(_as_float(ps.get("conservation_violations", 0)))
+
+    same_pairs = int(_as_float(overlap_result.get("same_municipality_overlap_pair_count", 0)))
+    same_km2 = _as_float(overlap_result.get("same_municipality_overlap_area_m2", 0)) / 1e6
+    cross_pairs = int(_as_float(overlap_result.get("cross_municipality_overlap_pair_count", 0)))
+    cross_km2 = _as_float(overlap_result.get("cross_municipality_overlap_area_m2", 0)) / 1e6
+    max_km2 = _as_float(overlap_result.get("max_overlap_area_m2", 0)) / 1e6
+    checked = int(_as_float(overlap_result.get("checked_count", 0)))
+    raw_examples = overlap_result.get("examples")
+    examples: list[Mapping[str, Any]] = (
+        [e for e in raw_examples if isinstance(e, Mapping)]
+        if isinstance(raw_examples, list)
+        else []
+    )
+    cross_pref_examples = sum(
+        1 for e in examples if str(e.get("left", ""))[:2] != str(e.get("right", ""))[:2]
+    )
+
+    gate = quality_gate or {}
+    gate_checks: Mapping[str, Any] = gate.get("checks") or {}
+    gate_passed = bool(gate.get("passed"))
+
+    # ---- 冒頭: 30秒で分かる要点 -------------------------------------------------
     lines: list[str] = [
         "# 日本全国 7桁郵便番号ポリゴン 精度・配布レポート",
         "",
-        "## 1. ビルド・全体サマリー",
+        f"> データセット `{dataset_version}`（日本郵便 `{postal_version}` / 国勢調査 "
+        f"`{census_year}` 年）の作成結果と品質検査の記録です。"
+        "本データは公的データから独自に推計した**非公式の推定境界**です。",
         "",
-        f"- データセットバージョン: `{dataset_version}`",
-        f"- 日本郵便データバージョン: `{postal_version}`",
-        f"- 国勢調査・境界年次: `{census_year}`",
-        f"- 出力都道府県数: **{total_prefs}** / 市区町村数: **{total_munis:,}**",
-        f"- 生成郵便番号エリア数: **{total_polygons:,}**（総面積: {total_area_km2:,.2f} km²）",
-        f"- 推計総人口: **{total_pop_est:,.1f}** / 推計総世帯数: **{total_hh_est:,.1f}**",
-        f"- 保留・未解決ポリゴン数: **{deferred_table.num_rows:,}**",
-        f"- 候補関係リンク数 (`postcode_candidates`): **{candidates_count:,}**",
+        "## このレポートの要点（30秒で分かるポイント）",
+        "",
     ]
-
-    if overall_metrics:
-        overall_section = overall_metrics.get("overall", overall_metrics)
-        if isinstance(overall_section, Mapping):
-            for key in (
-                "postal_unique_postcodes",
-                "postal_polygons_generated",
-                "postal_coverage_pct",
-                "postal_non_building_coverage_pct",
-                "postal_resolvable_coverage_pct",
-            ):
-                if key in overall_section:
-                    lines.append(f"- `{key}`: **{_format_scalar(overall_section[key])}**")
-
+    if "postal_coverage_pct" in overall:
+        lines.append(
+            f"- **カバー率**: 全国の郵便番号 "
+            f"{_as_float(overall.get('postal_unique_postcodes')):,.0f} 件のうち "
+            f"{_as_float(overall.get('postal_polygons_generated')):,.0f} 件"
+            f"（**{_as_float(overall['postal_coverage_pct']):.2f}%**）に推定ポリゴンを作成しました。"
+            "ビルの階ごとの番号を除くと "
+            f"{_as_float(overall.get('postal_non_building_coverage_pct')):.2f}%、"
+            "京都市の通り名住所など境界を原理的に引けない番号も除くと "
+            f"**{_as_float(overall.get('postal_resolvable_coverage_pct')):.2f}%** です。"
+        )
+    else:
+        lines.append(
+            f"- **作成数**: {total_prefs} 都道府県・{total_munis:,} 市区町村で "
+            f"{total_polygons:,} 件の郵便番号エリアを作成しました。"
+        )
+    if total_polygons:
+        conf_parts = "、".join(
+            f"{name}（`{key}`）{conf_counts.get(key, 0):,} 件"
+            f"（{_pct_text(conf_counts.get(key, 0), total_polygons)}）"
+            for key, name, _meaning, _usage in _CONFIDENCE_GUIDE
+        )
+        lines.append(f"- **信頼度**: {conf_parts}。意味は「2. 作成方法の内訳」を参照。")
+    if src_pop:
+        lines.append(
+            f"- **人口**: 国勢調査の総人口 {_approx_jp(src_pop, '人')} のうち "
+            f"{_approx_jp(alloc_pop, '人')}（{_pct_text(alloc_pop, src_pop)}）を"
+            f"郵便番号エリアに配分しました。残り {_approx_jp(unalloc_pop, '人')} は"
+            "郵便番号を特定できない地域のため「未配分」として別管理しています"
+            "（地図上の空白＝人口ゼロではありません）。"
+        )
+    if gate_checks:
+        n_ok = sum(1 for c in gate_checks.values() if c.get("passed"))
+        lines.append(
+            f"- **品質検査**: 品質ゲート {n_ok}/{len(gate_checks)} 項目合格"
+            f"（総合判定 {_pass_mark(gate_passed)}）。"
+            f"同一市区町村内の重なり {same_pairs:,} 組、人口保存則の違反 {violations:,} 件。"
+        )
+    if cross_pairs:
+        lines.append(
+            f"- **既知の注意点**: 市区町村の境目で {cross_pairs:,} 組"
+            f"（計 {cross_km2:,.2f} km²）の重なりがあります。"
+            "主に元データ（国勢調査の境界）の不一致によるもので、詳細は「4.」を参照。"
+        )
     lines.extend(
         [
+            "- **用途の注意**: 統計・可視化・エリア分析向けの推定データです。"
+            "測量・登記・ナビゲーション等、正確な境界が必要な用途には使えません。",
             "",
-            "## 2. マッチング・ジオメトリ・人口按分手法の内訳",
+            "<details>",
+            "<summary>用語の説明</summary>",
             "",
-            "| 項目 | カテゴリ | 件数 |",
-            "|---|---|---:|",
+            "- **郵便番号エリア**: 本データが作成した、1つの7桁郵便番号に対応する推定ポリゴン。",
+            "- **小地域**: 国勢調査の集計単位（町丁・字）。人口・世帯数はこの単位で公表されています。",
+            "- **町域**: 日本郵便の郵便番号データ上の地名の単位（例: 「○○町（その他）」）。",
+            "- **保留（deferred）**: 郵便番号を1つに決められず、主データから外して"
+            " `deferred_areas.parquet` に収録した小地域。",
+            "- **位置参照点**: 国土交通省の位置参照情報（街区・大字）やデジタル庁"
+            "アドレス・ベース・レジストリの代表点。",
+            "",
+            "</details>",
         ]
     )
-    for label, counter in (
-        ("match_method", Counter(match_methods)),
-        ("geometry_method", Counter(geom_methods)),
-        ("allocation_method", Counter(alloc_methods)),
-        ("confidence_level", Counter(conf_levels)),
-    ):
-        for key in sorted(counter):
-            lines.append(f"| `{label}` | `{key or '-'}` | {counter[key]:,} |")
 
+    # ---- 1. 全体サマリー ---------------------------------------------------------
     lines.extend(
         [
             "",
-            "### 2.1 e-Stat 小地域クロスウォーク Tier 内訳",
+            "## 1. ビルド・全体サマリー",
             "",
-            "| Match Tier | 件数 |",
+            "| 項目 | 値 |",
             "|---|---:|",
+            f"| データセットバージョン | `{dataset_version}` |",
+            f"| 日本郵便データバージョン | `{postal_version}` |",
+            f"| 国勢調査・境界の年次 | `{census_year}` |",
+            f"| 都道府県数 / 市区町村数 | {total_prefs} / {total_munis:,} |",
+            f"| 郵便番号エリア数 | {total_polygons:,} |",
+            f"| 総面積 | {total_area_km2:,.2f} km² |",
+            f"| 推計人口（エリア合計） | {total_pop_est:,.1f} 人（{_approx_jp(total_pop_est, '人')}） |",
+            f"| 推計世帯数（エリア合計） | {total_hh_est:,.1f} 世帯"
+            f"（{_approx_jp(total_hh_est, '世帯')}） |",
+            f"| 保留・未解決ポリゴン数（`deferred_areas`） | {total_deferred:,} |",
+            f"| 保留ポリゴンの郵便番号候補リンク数（`postcode_candidates`） | {candidates_count:,} |",
+            "",
+            "推計人口・世帯数は面積按分を含むため小数になります。",
         ]
     )
-    for tier in sorted(cw_tier_counts):
-        lines.append(f"| `{tier}` | {cw_tier_counts[tier]:,} |")
+    present_keys = [(k, label) for k, label in _MACHINE_READABLE_KEYS if k in overall]
+    if present_keys:
+        lines.extend(
+            [
+                "",
+                "### 主要指標（リリース自動処理が参照するキー）",
+                "",
+                "カバー率 ＝ ポリゴンを生成した郵便番号数 ÷ 対象郵便番号数。分母からビル階層番号"
+                "（`building_floor_excluded`）や通り名保留（`homonym_touri_deferred`）を除いた値も併記します。",
+                "",
+            ]
+        )
+        # `key`: **value** 形式は scripts/package_release.py が正規表現で抽出するため変更禁止。
+        for key, label in present_keys:
+            lines.append(f"- {label} — `{key}`: **{_format_scalar(overall[key])}**")
+
+    # ---- 2. 作成方法の内訳 -------------------------------------------------------
+    lines.extend(
+        [
+            "",
+            "## 2. 作成方法の内訳（マッチング・形状・人口按分）",
+            "",
+            "### 信頼度（`confidence_level`）",
+            "",
+            "各郵便番号エリアには、根拠の強さに応じて3段階の信頼度が付いています。",
+            "",
+            "| 信頼度 | 件数 | 割合 | どういうエリアか | 使い方の目安 |",
+            "|---|---:|---:|---|---|",
+        ]
+    )
+    for key, name, meaning, usage in _CONFIDENCE_GUIDE:
+        cnt = conf_counts.get(key, 0)
+        lines.append(
+            f"| **{name}**（`{key}`） | {cnt:,} | {_pct_text(cnt, total_polygons)} | "
+            f"{meaning} | {usage} |"
+        )
+    known_conf = {k for k, _n, _m, _u in _CONFIDENCE_GUIDE}
+    for key in sorted(k for k in conf_counts if k not in known_conf):
+        cnt = conf_counts[key]
+        lines.append(
+            f"| `{key or '-'}` | {cnt:,} | {_pct_text(cnt, total_polygons)} | 未定義の値 | - |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "### 郵便番号と小地域の対応づけ方法（`match_method`）",
+            "",
+            "1つのエリアに複数の手法が混在する場合は、**最も推定の度合いが強い手法**の分類に"
+            "数えています（表は根拠の強い順）。",
+            "",
+            *_category_table(match_methods, _MATCH_CATEGORIES, total_polygons),
+            "",
+            *_raw_combo_details(
+                "手法の組み合わせ別の全件数（開発者向け）", "match_method", Counter(match_methods)
+            ),
+            "",
+            "### ポリゴン形状の作り方（`geometry_method`）",
+            "",
+            *_category_table(geom_methods, _GEOMETRY_CATEGORIES, total_polygons),
+            "",
+            *_raw_combo_details(
+                "形状手法の組み合わせ別の全件数（開発者向け）",
+                "geometry_method",
+                Counter(geom_methods),
+            ),
+            "",
+            "### 人口・世帯数の配分方法（`allocation_method`）",
+            "",
+            *_count_table("| 方法 | 内容 | 件数 | 割合 |", alloc_counts, _ALLOCATION_LABELS),
+            "",
+            "### 2.1 国勢調査の小地域ごとの対応づけ結果（e-Stat 小地域クロスウォーク）",
+            "",
+            "国勢調査の小地域1つ1つに、どの方法で郵便番号を割り当てたか"
+            "（または割り当てられなかったか）の内訳です。",
+            "",
+            *_count_table("| 区分 | 説明 | 小地域数 | 割合 |", cw_tier_counts, _TIER_LABELS),
+        ]
+    )
 
     if deferred_by_tier:
         lines.extend(
             [
                 "",
-                "### 2.2 保留・未解決ポリゴン内訳",
+                "### 2.2 保留・未解決ポリゴンの理由",
                 "",
-                "| Match Tier | 件数 |",
-                "|---|---:|",
+                "郵便番号を1つに決められなかったため主データから外し、`deferred_areas.parquet` に"
+                "収録した小地域です。候補の郵便番号は `postcode_candidates.parquet` で確認できます。",
+                "",
+                *_count_table(
+                    "| 理由 | 説明 | ポリゴン数 | 割合 |", deferred_by_tier, _TIER_LABELS
+                ),
             ]
         )
-        for tier in sorted(deferred_by_tier):
-            lines.append(f"| `{tier}` | {deferred_by_tier[tier]:,} |")
 
     if ps_status_counts:
         lines.extend(
             [
                 "",
-                "### 2.3 日本郵便データ行ステータス内訳",
+                "### 2.3 日本郵便データ（`utf_ken_all`）の各行の処理結果",
                 "",
-                "| ステータス | 行数 |",
-                "|---|---:|",
+                *_count_table(
+                    "| ステータス | 説明 | 行数 | 割合 |", ps_status_counts, _POSTAL_STATUS_LABELS
+                ),
             ]
         )
-        for st in sorted(ps_status_counts):
-            lines.append(f"| `{st}` | {ps_status_counts[st]:,} |")
 
-    lines.extend(
-        [
-            "",
-            "## 3. 人口・世帯数推計および保存則チェック",
-            "",
-        ]
-    )
+    # ---- 3. 人口・世帯数の配分と保存則 ------------------------------------------
+    lines.extend(["", "## 3. 人口・世帯数の配分と保存則チェック", ""])
+    if src_pop:
+        other_unalloc = max(unalloc_pop - quarantined_pop, 0.0)
+        q_munis = int(_as_float(ps.get("quarantined_remainder_municipalities", 0)))
+        q_feats = int(_as_float(ps.get("quarantined_remainder_features", 0)))
+        lines.extend(
+            [
+                "国勢調査の小地域ごとの人口・世帯数を、対応する郵便番号エリアへ配分"
+                "（必要に応じて面積按分）しています。",
+                "",
+                "| 区分 | 人口 | 世帯数 | 人口の割合 |",
+                "|---|---:|---:|---:|",
+                f"| 国勢調査の総数（入力） | {src_pop:,.0f} | {src_hh:,.0f} | 100.0% |",
+                f"| 郵便番号エリアへ配分 | {alloc_pop:,.1f} | {alloc_hh:,.1f} | "
+                f"{_pct_text(alloc_pop, src_pop)} |",
+                f"| 未配分（郵便番号を特定できない地域） | {unalloc_pop:,.1f} | {unalloc_hh:,.1f} | "
+                f"{_pct_text(unalloc_pop, src_pop)} |",
+                f"| └ うち 未照合として隔離（`unresolved_remainder`） | {quarantined_pop:,.1f} | - | "
+                f"{_pct_text(quarantined_pop, src_pop)} |",
+                f"| └ うち その他（番地分割・通り名の保留など） | {other_unalloc:,.1f} | - | "
+                f"{_pct_text(other_unalloc, src_pop)} |",
+                "",
+                f"**なぜ未配分人口（{_approx_jp(unalloc_pop, '人')}）があるのか**",
+                "",
+                "- 名称で照合できなかった小地域を「以下に掲載がない場合」番号へ吸い込ませると、"
+                "その番号の人口が過大になります。これを防ぐため、照合できなかった小地域は"
+                f" `unresolved_remainder` として隔離しています（{q_munis:,} 市区町村・{q_feats:,} 小地域）。",
+                "- 番地ごとに郵便番号が分かれ境界を特定できない地域（`banchi_split_unresolvable`）や、"
+                "京都市の通り名住所（`homonym_touri_deferred`）も、誤った配分を避けるため未配分にしています。",
+                "- 未配分の人口は `postal_census_crosswalk.parquet` の `postal_code IS NULL` 行として"
+                "保持しています。市区町村の総人口と比べるときは、この行も合算してください。",
+            ]
+        )
+
+    check_rows: list[tuple[str, str, str, str]] = [
+        (
+            "conservation_violations",
+            "人口保存則",
+            "各小地域で「配分した人口の合計 ＝ 元の人口」が成り立つか"
+            f"（{int(_as_float(ps.get('conservation_checked_units', 0))):,} 小地域を検査）",
+            "配分漏れ・二重計上",
+        ),
+        (
+            "kigo_e_anomalies",
+            "飛び地データの整合",
+            "飛び地で複数ポリゴンに分かれた小地域"
+            f"（{int(_as_float(ps.get('multi_part_kigo_e_units', 0))):,} 件）で、"
+            "人口を持つ代表部分が欠落・重複していないか",
+            "飛び地での人口の欠落・二重計上",
+        ),
+        (
+            "remainder_leaked_population",
+            "残余番号への誤流入",
+            "同じ市区町村に未照合の通常番号が残っているのに、人口が「その他」番号へ流れていないか",
+            "特定の番号の人口の過大計上",
+        ),
+    ]
+    present_checks = [row for row in check_rows if row[0] in ps]
+    if present_checks:
+        lines.extend(
+            [
+                "",
+                "**保存則チェック（いずれも 0 なら合格）**",
+                "",
+                "| 検査 | 何を確かめているか | 防いでいる問題 | 結果 | 判定 |",
+                "|---|---|---|---:|---|",
+            ]
+        )
+        for key, name, what, risk in present_checks:
+            lines.append(
+                f"| {name}（`{key}`） | {what} | {risk} | {_format_scalar(ps[key])} | "
+                f"{_pass_mark(_as_float(ps[key]) == 0)} |"
+            )
+
     scalar_pop = [
-        (k, v)
-        for k, v in sorted(population_summary.items())
-        if isinstance(v, (int, float, str, bool)) or v is None
+        (k, v) for k, v in sorted(ps.items()) if isinstance(v, (int, float, str, bool)) or v is None
     ]
     if scalar_pop:
-        lines.append("| 指標 | 値 |")
-        lines.append("|---|---:|")
-        for key, val in scalar_pop:
-            lines.append(f"| `{key}` | {_format_scalar(val)} |")
-    else:
+        lines.extend(
+            [
+                "",
+                "<details>",
+                "<summary>人口サマリーの全指標（開発者向け）</summary>",
+                "",
+                "| 指標 | キー | 値 |",
+                "|---|---|---:|",
+                *(
+                    f"| {_POPULATION_METRIC_LABELS.get(k, '-')} | `{k}` | {_format_scalar(v)} |"
+                    for k, v in scalar_pop
+                ),
+                "",
+                "</details>",
+            ]
+        )
+    elif not src_pop:
         lines.append("- 人口保存則サマリー: 集計項目なし")
 
+    # ---- 4. 重なり検査 -----------------------------------------------------------
+    cross_verdict = "既知（下記参照）" if cross_pairs else _pass_mark(True)
     lines.extend(
         [
             "",
-            "## 4. 空間トポロジ検査（`STRtree` 重なり検査結果）",
+            "## 4. ポリゴンの重なり検査（空間トポロジ検査）",
             "",
-            "| 指標 | 値 |",
-            "|---|---:|",
+            f"{checked:,} 件のポリゴンすべてについて、他の郵便番号エリアと重なっていないかを"
+            "空間インデックス（`STRtree`）で総当たり検査しています（1 m² 以下の微小な重なりは誤差として除外）。",
+            "",
+            "| 検査 | 何を確かめているか | 結果 | 判定 |",
+            "|---|---|---:|---|",
+            "| 同一市区町村内の重なり | 同じ市区町村の中で郵便番号エリア同士が重なっていないか"
+            f"（品質ゲート対象） | {same_pairs:,} 組 / {same_km2:,.2f} km² | "
+            f"{_pass_mark(same_pairs == 0)} |",
+            "| 市区町村をまたぐ重なり | 隣り合う市区町村のエリア同士の重なり | "
+            f"{cross_pairs:,} 組 / {cross_km2:,.2f} km²（最大 {max_km2:,.2f} km²） | "
+            f"{cross_verdict} |",
+        ]
+    )
+    if cross_pairs:
+        example_note = (
+            f"重なりの大きい上位 {len(examples)} 例のうち {cross_pref_examples} 例は都道府県境です。"
+            if examples
+            else ""
+        )
+        lines.extend(
+            [
+                "",
+                f"**なぜ市区町村をまたぐ重なり（{cross_pairs:,} 組）があるのか**",
+                "",
+                "- 郵便番号エリアは国勢調査の小地域境界を元に市区町村ごとに作成しています。"
+                "元データの境界線が隣り合う市区町村間で完全には一致しない箇所"
+                "（山間部の境界や境界未定地など）があり、主にそこが重なりとして検出されます。"
+                f"{example_note}",
+                "- 同一市区町村内の重なりは品質ゲートで 0 件を保証しているため、市区町村単位の集計には"
+                "影響しません。複数の市区町村をまたいで面積を合計する場合は、この重なり分を考慮してください。",
+            ]
+        )
+    lines.extend(
+        [
+            "",
+            "<details>",
+            "<summary>重なり検査の全指標と上位の例（開発者向け）</summary>",
+            "",
+            "| 指標 | キー | 値 |",
+            "|---|---|---:|",
         ]
     )
     for key in sorted(overlap_result):
         val = overlap_result[key]
-        if isinstance(val, (list, dict)):
-            lines.append(f"| `{key}` | {len(val)} 件 |")
-        else:
-            lines.append(f"| `{key}` | {_format_scalar(val)} |")
+        shown = f"{len(val)} 件" if isinstance(val, (list, dict)) else _format_scalar(val)
+        lines.append(f"| {_OVERLAP_METRIC_LABELS.get(key, '-')} | `{key}` | {shown} |")
+    if examples:
+        lines.extend(["", "| 順位 | エリアA | エリアB | 重なり面積 (m²) |", "|---:|---|---|---:|"])
+        for rank, ex in enumerate(examples[:10], start=1):
+            lines.append(
+                f"| {rank} | {_area_label(ex.get('left'))} | {_area_label(ex.get('right'))} | "
+                f"{_format_scalar(ex.get('overlap_area_m2'))} |"
+            )
+    lines.extend(["", "</details>"])
 
+    # ---- 5. 都道府県別 -----------------------------------------------------------
     lines.extend(
         [
             "",
-            "## 5. 都道府県別・地域別サマリー",
+            "## 5. 都道府県別サマリー",
             "",
-            "| 都道府県コード | 市区町村数 | エリア数 | 面積 (km²) | 推計人口 | 推計世帯数 | 保留ポリゴン数 |",
+            "| 都道府県 | 市区町村数 | エリア数 | 面積 (km²) | 推計人口 | 推計世帯数 | 保留ポリゴン数 |",
             "|---|---:|---:|---:|---:|---:|---:|",
         ]
     )
-    for pref in sorted(pref_stats):
-        st = pref_stats[pref]
+    for pref in sorted(set(pref_stats) | set(deferred_by_pref)):
+        st = pref_stats.get(pref, _EMPTY_PREF_STATS)
         lines.append(
-            f"| `{pref}` | {len(st['munis']):,} | {st['polygons']:,} | "
+            f"| {_pref_label(pref)} | {len(st['munis']):,} | {st['polygons']:,} | "
             f"{st['area_m2'] / 1_000_000.0:,.2f} | {st['pop']:,.1f} | {st['hh']:,.1f} | "
             f"{deferred_by_pref.get(pref, 0):,} |"
         )
+    lines.append(
+        f"| **全国合計** | **{total_munis:,}** | **{total_polygons:,}** | "
+        f"**{total_area_km2:,.2f}** | **{total_pop_est:,.1f}** | **{total_hh_est:,.1f}** | "
+        f"**{total_deferred:,}** |"
+    )
 
+    # ---- 6. ベンチマーク（任意） -------------------------------------------------
     if benchmark_results:
         lines.extend(
             [
                 "",
-                "## 6. Row Group ベンチマーク結果",
+                "## 6. Row Group ベンチマーク結果（開発者向け）",
                 "",
-                "| Row Group Size | Row Groups | File Size (bytes) | Write (s) | Full Read (s) | BBox Filter (s) | Filtered Rows |",
+                "| Row Group サイズ | Row Group 数 | ファイルサイズ (bytes) | 書き込み (秒) | "
+                "全件読み込み (秒) | BBox 絞り込み (秒) | 絞り込み件数 |",
                 "|---:|---:|---:|---:|---:|---:|---:|",
             ]
         )
@@ -1547,27 +2306,29 @@ def _write_accuracy_report(
                 f"{row['bbox_filtered_rows']:,} |"
             )
 
-    lines.extend(
-        [
-            "",
-            "## 7. 品質ゲート判定結果",
-            "",
-        ]
-    )
-    if quality_gate and quality_gate.get("checks"):
-        gate_status = "PASS" if quality_gate.get("passed") else "FAIL"
-        lines.append(
-            f"- 総合判定: **{gate_status}** (`region_id={quality_gate.get('region_id', '-')}`)"
+    # ---- 7. 品質ゲート -----------------------------------------------------------
+    lines.extend(["", "## 7. 品質ゲート判定結果", ""])
+    if gate_checks:
+        lines.extend(
+            [
+                f"- 総合判定: **{'PASS' if gate_passed else 'FAIL'}**（{_pass_mark(gate_passed)}）"
+                f"（`region_id={gate.get('region_id', '-')}`）",
+                "- 品質ゲート強制モードでは、1 項目でも不合格ならビルドは失敗として扱われます。",
+                "",
+                "| 検査項目 | 何を確かめているか | 判定 | 実測値 | 基準 |",
+                "|---|---|---|---:|---:|",
+            ]
         )
-        lines.append("")
-        lines.append("| 検査項目 | 判定 | 実測値 | 閾値 |")
-        lines.append("|---|---|---:|---:|")
-        for chk_name, chk_info in quality_gate["checks"].items():
-            mark = "PASS" if chk_info["passed"] else "FAIL"
+        for chk_name, chk_info in gate_checks.items():
+            label, desc = _quality_check_label(str(chk_name))
             lines.append(
-                f"| `{chk_name}` | **{mark}** | `{chk_info['actual']}` | `{chk_info['threshold']}` |"
+                f"| {label}（`{chk_name}`） | {desc} | {_pass_mark(bool(chk_info.get('passed')))} | "
+                f"{_format_gate_value(chk_info.get('actual'))} | `{chk_info.get('threshold', '-')}` |"
             )
+    else:
+        lines.append("- 品質ゲート: 未実行")
 
+    # ---- 8. 出典・ライセンス -----------------------------------------------------
     lines.extend(
         [
             "",

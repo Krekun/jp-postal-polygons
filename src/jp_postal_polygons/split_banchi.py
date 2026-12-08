@@ -509,6 +509,46 @@ def _load_mlit_oaza_points(
     return dict(by_muni)
 
 
+_DEFERRED_OR_EXCLUDED_TIERS = frozenset(
+    {
+        "banchi_split_deferred",
+        "banchi_split_unresolvable",
+        "homonym_touri_deferred",
+        "unresolved_remainder",
+        "unmatched",
+        "water_or_empty",
+        "excluded_no_name",
+        "excluded_water_or_empty",
+    }
+)
+
+
+def _build_unresolved_non_catchall_siblings(
+    crosswalk: list[CrosswalkRecord],
+    postal_rows: list[ParsedPostalRow],
+) -> dict[tuple[str, str], set[str]]:
+    """Build frozen snapshot of unresolved non-catchall territorial siblings per (muni, town)."""
+    independently_resolved: set[tuple[str, str]] = {
+        (rec.municipality, rec.postcode)
+        for rec in crosswalk
+        if rec.postcode and rec.match_tier not in _DEFERRED_OR_EXCLUDED_TIERS
+    }
+    unresolved_by_town: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for row in postal_rows:
+        if row.category in ("building_floor", "remainder") or row.is_other_catchall:
+            continue
+        base = row.base_town_norm
+        if not base:
+            continue
+        if (row.municipality, row.postcode) in independently_resolved:
+            continue
+        unresolved_by_town[(row.municipality, base)].add(row.postcode)
+        stripped = _LEADING_OAZA_RE.sub("", base)
+        if stripped and stripped != base:
+            unresolved_by_town[(row.municipality, stripped)].add(row.postcode)
+    return unresolved_by_town
+
+
 def _resolve_oaza_points_for_feature(
     rec: CrosswalkRecord,
     feat_geom: BaseGeometry,
@@ -517,6 +557,7 @@ def _resolve_oaza_points_for_feature(
     rule: SplitRuleSpec | None,
     muni_postal_rows: list[ParsedPostalRow],
     ward_name: str,
+    unresolved_non_catchall_siblings: set[str] | None = None,
 ) -> list[MlitBlockPoint]:
     """Match MLIT oaza/cho-chome points inside feat_geom to postcodes for fallback splitting."""
     inside = [pt for pt in oaza_points if feat_geom.covers(Point(pt.lon, pt.lat))]
@@ -551,9 +592,11 @@ def _resolve_oaza_points_for_feature(
     has_numeric_bans = bool(rule and any(er.ban_set for er in rule.explicit_rules))
 
     matched_points: list[MlitBlockPoint] = []
+    source_kinds: list[str] = []
     for pt in inside:
         pt_stripped = _LEADING_OAZA_RE.sub("", pt.town_norm) or pt.town_norm
         postcode = ""
+        source_kind = ""
 
         # 1. Exact koaza / sub-area token match
         for tok, pc in koaza_tokens:
@@ -564,6 +607,7 @@ def _resolve_oaza_points_for_feature(
                 or pt.town_norm == f"{rec.s_name_norm}{tok}"
             ):
                 postcode = pc
+                source_kind = "koaza_exact"
                 break
 
         # 2. Suffix koaza match (e.g. 鶴賀権堂町 -> 権堂町)
@@ -571,11 +615,13 @@ def _resolve_oaza_points_for_feature(
             for tok, pc in koaza_tokens:
                 if len(tok) >= 2 and (pt.town_norm.endswith(tok) or pt_stripped.endswith(tok)):
                     postcode = pc
+                    source_kind = "koaza_suffix"
                     break
 
         # 3. Single conflict postcode or non-numeric catchall town match
         if not postcode and len(conflict_codes) == 1:
             postcode = conflict_codes[0]
+            source_kind = "single_conflict"
         elif (
             not postcode
             and rule is not None
@@ -589,10 +635,12 @@ def _resolve_oaza_points_for_feature(
             )
         ):
             postcode = rule.catchall_postcode
+            source_kind = "oaza_catchall"
 
         if not postcode:
             continue
 
+        source_kinds.append(source_kind)
         matched_points.append(
             MlitBlockPoint(
                 municipality=rec.municipality,
@@ -607,6 +655,13 @@ def _resolve_oaza_points_for_feature(
                 unassigned_ban=False,
             )
         )
+
+    if (
+        matched_points
+        and all(kind == "oaza_catchall" for kind in source_kinds)
+        and unresolved_non_catchall_siblings
+    ):
+        return []
 
     return matched_points
 
@@ -1210,6 +1265,7 @@ def run_split_banchi(
     oaza_fallback_points: list[MlitBlockPoint] = []
 
     towns_by_code = _build_towns_by_code(postal_rows)
+    unresolved_siblings_by_town = _build_unresolved_non_catchall_siblings(crosswalk, postal_rows)
     all_pieces: list[SplitPiece] = []
     resolved_keys: set[tuple[str, int]] = set()
     unresolvable_keys: set[tuple[str, int]] = set()
@@ -1323,6 +1379,14 @@ def run_split_banchi(
             if not inside_pts:
                 oaza_muni_pts = _get_oaza_muni_points(rec.municipality)
                 if oaza_muni_pts:
+                    town_base = strip_chome(eff_town)
+                    town_base_stripped = _LEADING_OAZA_RE.sub("", town_base) or town_base
+                    unresolved_siblings = unresolved_siblings_by_town.get(
+                        (rec.municipality, town_base),
+                        unresolved_siblings_by_town.get(
+                            (rec.municipality, town_base_stripped), set()
+                        ),
+                    )
                     inside_pts = _resolve_oaza_points_for_feature(
                         rec=rec,
                         feat_geom=feat_geom,
@@ -1331,6 +1395,7 @@ def run_split_banchi(
                         rule=rule,
                         muni_postal_rows=postal_rows_by_muni.get(rec.municipality, []),
                         ward_name=ward_name,
+                        unresolved_non_catchall_siblings=unresolved_siblings,
                     )
                     if inside_pts:
                         oaza_fallback_points.extend(inside_pts)

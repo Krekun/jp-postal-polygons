@@ -2,10 +2,10 @@
 
 [🇯🇵 日本語](README.md) | 🇺🇸 English
 
-Open, free, and reproducible **estimated 7-digit postal code polygons** and **2020 Census area-weighted population & household estimates** across all 47 prefectures of Japan (**110,229 areas**; Data: **CC BY 4.0**, Code: **MIT**).
+Open, free, and reproducible **estimated 7-digit postal code polygons** and **2020 Census area-weighted population & household estimates** across all 47 prefectures of Japan (**110,163 areas**; Data: **CC BY 4.0**, Code: **MIT**).
 
 - **🗺️ Interactive Web Map**: **https://postal-data.kuretan-lab.com/**
-- **📦 Download Files (GitHub Releases `v2026.12.1`)**: **https://github.com/Krekun/jp-postal-polygons/releases/tag/v2026.12.1**
+- **📦 Download Files (GitHub Releases `v2026.12.2`)**: **https://github.com/Krekun/jp-postal-polygons/releases/tag/v2026.12.2**
 - **🤗 Query Directly with DuckDB / Python (Hugging Face)**: **https://huggingface.co/datasets/Krekun/jp-postal-polygons**
 
 > **Disclaimer**: These are **unofficial estimated data** derived from public open datasets. Suitable for trade-area analysis and rough delivery-zone planning, **NOT** for official postal delivery verification, legal registration, taxation, or surveying.
@@ -49,7 +49,7 @@ Each row represents **`municipality_code` × `postal_code`**. Always treat `post
 ## 3. Quick Start
 
 ### 🗺️ QGIS (Prefecture GeoJSON ZIP)
-1. Download and unzip `geojson_v2026.12.1.zip` from [GitHub Releases](https://github.com/Krekun/jp-postal-polygons/releases/tag/v2026.12.1).
+1. Download and unzip `geojson_v2026.12.2.zip` from [GitHub Releases](https://github.com/Krekun/jp-postal-polygons/releases/tag/v2026.12.2).
 2. Drag & drop a prefecture file (e.g., `geojson/23.geojson.gz` for Aichi) into QGIS.
 
 ### 🦆 DuckDB / Python (Zero-Download `hf://` Query)
@@ -62,7 +62,7 @@ LOAD httpfs;
 
 SELECT postal_code, municipality_code, ward_name, postal_town,
        ROUND(population_est, 1) AS pop, is_partial
-FROM read_parquet('hf://datasets/Krekun/jp-postal-polygons@v2026.12.1/japan_postal_areas.parquet')
+FROM read_parquet('hf://datasets/Krekun/jp-postal-polygons@v2026.12.2/japan_postal_areas.parquet')
 WHERE pref_code = '23'
 LIMIT 10;
 ```

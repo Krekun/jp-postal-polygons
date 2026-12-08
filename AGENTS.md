@@ -19,3 +19,4 @@ Deterministic nationwide generator of Japanese 7-digit estimated postal code pol
 ## Invariants
 - Preserve deterministic builds and auditability across all 47 prefectures.
 - Record any region-specific exception, data anomaly, or matching workaround in `docs/` (`docs/special-rules-catalog.md` and `docs/README.md`) in addition to code comments.
+- Before running `export-dist` or release packaging (`scripts/package_release.py`), always verify `git branch --show-current` and `git rev-parse HEAD` match the intended branch/commit (especially after any wait or user prompt), and verify `dist/<version>/metadata.json` (`git_commit`) matches `HEAD` immediately after build.

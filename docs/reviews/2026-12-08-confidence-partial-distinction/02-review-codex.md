@@ -1,0 +1,35 @@
+**Use feature-level evidence to assign geometry and town-level evidence to decide whether to suppress a catchall.** For the release metadata, reserve `high` for complete areas supported entirely by approved exact, chōme, or override matches. I would classify an exact but incomplete area as `medium` with `is_partial=True`, and a single-point assignment that may have swallowed a sibling as `low`. Those cases warrant different explanations in the viewer.
+
+### 1. Where should the 19.0b guard apply?
+
+Yes, the feature-only guard can break C-1. In the 沢田 example, the named sibling’s direct match is on polygon 2. Requiring an explicit koaza point inside polygon 1 would discard its existing catchall assignment even though the named sibling was accounted for independently. Conversely, finding one named sibling somewhere in the town is insufficient when a second named sibling remains unmapped.
+
+I would apply the guard only when the feature’s **sole assignment evidence is the 19.0b parent-name catchall branch**. For that feature, check all relevant non-catchall siblings in the same municipality and normalized town against a frozen snapshot of independent matches. Suppress the fallback if any such sibling remains unaccounted for. Preserve the existing assignment if all are independently accounted for, at its existing spatial confidence. A postcode mapped under a different town, or by another catchall decision in the same pass, should not satisfy this check. A sibling match elsewhere can justify *retaining* an existing estimate, but cannot establish the boundary of the residual area.
+
+Two implementation details matter. `conflict_codes` lists candidates and does not establish that a point matched a sibling. Also, the resolver assigns a sole conflict code **before** trying the catchall branch, and its caller can emit `single_conflict_postcode` after an empty result. Returning `[]` therefore guarantees deferral for the two-code 山田 example, but not for every feature. Keep these paths distinct and leave the 20.0a and unnamed-land resolvers outside the guard. [19.0b assignment branches](C:/Users/baryo/Documents/Git/inaka/src/jp_postal_polygons/split_banchi.py:557) · [Caller fallback](C:/Users/baryo/Documents/Git/inaka/src/jp_postal_polygons/split_banchi.py:1349)
+
+### 2. How should partial coverage affect confidence?
+
+| Evidence for the released area | Confidence | Coverage treatment |
+|---|---|---|
+| Every contributing piece has an approved exact, chōme, or override match, with no coverage warning | `high` | Complete under the build’s checks |
+| Four chōme match exactly and a deferred fifth chōme cites the postcode | `medium` | `is_partial=True`, with `deferred_conflict_present` |
+| Ordinary spatial estimate with all relevant siblings accounted for | `medium` | Preserve the C-1/C-2 result |
+| Single-postcode estimate with an unresolved territorial sibling, or C-3 standalone koaza assigned from a point despite an unresolved remainder | `low` | Flag the coverage or assignment uncertainty |
+| Remainder fallback, including an aggregate that also contains stronger pieces | `low` | Preserve the fallback reason |
+
+A deferred polygon citing a postcode establishes that **some territory remains in dispute**. It does not invalidate an exact assignment on another polygon. Treat the citation as a bar to `high` for every method, including the 54 non-`mlit_single_postcode` cases in the audit. The 485 high-and-partial areas need reclassification, but the aggregate count alone does not establish that all 485 have the four-exact-chōme evidence profile.
+
+Apply `unmapped_sibling_postcode` as a downgrade only when the missing sibling is a plausible territorial competitor for a single-postcode assignment in that town. Exclude `building_floor` and intentional nonterritorial exclusions. `paren_no_boundary` alone is insufficient grounds for exclusion: a named settlement can lack a source boundary and still be exactly what the catchall swallowed. For a complex such as 雇用促進住宅, use a documented exclusion reason where available. An ambiguous same-name sibling alone should not mark an independently exact direct area partial. Conversely, C-3 needs its own evidence check because excluding municipal remainder rows from sibling groups makes 北明（光勇） invisible to that test.
+
+For the viewer, `空間推定(B)` would misdescribe the four-exact-chōme case. Show the confidence grade and a separate `一部収録` badge, with the reason on the card and popup. I would also avoid presenting `high` as a guarantee of the true postal boundary. It certifies the match evidence and the absence of known coverage gaps in this build.
+
+### 3. Top three refinements before implementation
+
+1. **Capture assignment provenance and freeze sibling evidence before applying the guard.** Distinguish exact token, suffix token, sole conflict code, and parent-name catchall internally. Build the sibling index from normalized postal input rows and independently resolved source features. `PostalStatusRecord` has `town_raw` and `paren_detail` but lacks `base_town_norm`, so grouping its rows alone would require reconstructing information the parser already has. Evaluate the same snapshot for every feature to prevent processing order from deciding the result. [Postal status fields](C:/Users/baryo/Documents/Git/inaka/src/jp_postal_polygons/match.py:112)
+
+2. **Derive confidence and flags once from the full set of contributing tiers, methods, and coverage evidence.** Use an explicit `high` allowlist. `_derive_geometry_method()` currently defaults to `direct`, even though the matcher emits tiers such as `tier2_relaxed_norm` and `tier2_direction_filter`. The current confidence function also returns `medium` for spatial methods before checking for a remainder in the same aggregate. Give the weakest applicable evidence precedence. At export, union, deduplicate, and sort area flags with census flags: the Parquet writer currently takes `stats.quality_flags` when statistics exist, so setting flags only on the area entry would lose them on that path. Verify the same values reach the viewer’s GeoJSON. [Confidence and geometry derivation](C:/Users/baryo/Documents/Git/inaka/src/jp_postal_polygons/cli.py:455) · [Parquet flag selection](C:/Users/baryo/Documents/Git/inaka/src/jp_postal_polygons/exporter.py:430)
+
+3. **Gate the change on a postcode- and source-feature-level before/after diff.** Pin 山田, 福野, 北明（光勇）, a catchall with an independently direct-mapped sibling, Kyoto 20.0a, and the unnamed-land split. Include a mixed direct/spatial/remainder aggregate and a building exclusion. Require identical geometry and assignment methods for C-1/C-2, and verify that newly suppressed features appear in deferred output with their candidate codes and population accounted for. Compare nationwide transitions by reason rather than expecting exactly 64 or 192 geometry changes: the audit patterns identify outcomes, while Layer 1 targets one specific evidence path.
+
+I reviewed the implementation without editing files or rerunning the nationwide build. The counts above are from the supplied audit.
