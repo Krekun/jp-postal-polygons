@@ -467,21 +467,69 @@ def _derive_geometry_method(match_tier_str: str, split_methods: set[str]) -> str
     return "direct"
 
 
-def _derive_confidence_level(match_tier_str: str, split_methods: set[str]) -> str:
-    """Derive a deterministic confidence_level from match tiers and split methods."""
+_HIGH_CONFIDENCE_TIERS: frozenset[str] = frozenset(
+    {
+        "tier0_override",
+        "tier1_exact",
+        "tier2_chome_expand",
+        "tier2_chome_parent",
+        "tier2_other_chome",
+        "tier2_group_prefix_strip",
+        "tier2_postal_prefix_strip",
+        "tier2_oaza_parent",
+        "tier2_direction_filter",
+        "tier2_relaxed_norm",
+    }
+)
+
+_SPATIAL_CONFIDENCE_TIERS: frozenset[str] = frozenset(
+    {
+        "tier2_oaza_spatial",
+        "tier2_abr_touri_spatial",
+        "split_voronoi",
+        "split_oaza_spatial",
+        "oaza_spatial_split",
+    }
+)
+
+_SPATIAL_SPLIT_METHODS: frozenset[str] = frozenset(
+    {
+        "voronoi",
+        "mlit_oaza_voronoi",
+        "mlit_oaza_spatial_voronoi",
+        "abr_mlit_absorbed_town_voronoi",
+        "mlit_single_postcode",
+        "single_conflict_postcode",
+    }
+)
+
+
+def _derive_confidence_level(
+    match_tier_str: str,
+    split_methods: set[str],
+    *,
+    is_partial: bool = False,
+    has_deferred_conflict: bool = False,
+    has_unmapped_sibling_on_single: bool = False,
+    has_standalone_koaza_remainder_risk: bool = False,
+) -> str:
+    """Derive deterministic confidence_level with weakest-evidence precedence and high allowlist."""
+    tiers = {t.strip() for t in match_tier_str.split(";") if t.strip()}
     if (
-        "voronoi" in split_methods
-        or "mlit_oaza_voronoi" in split_methods
-        or "mlit_oaza_spatial_voronoi" in split_methods
-        or "abr_mlit_absorbed_town_voronoi" in split_methods
-        or "tier2_oaza_spatial" in match_tier_str
-        or "tier2_abr_touri_spatial" in match_tier_str
+        "unnamed_land_remainder_fallback" in split_methods
+        or "tier3_remainder" in tiers
+        or has_unmapped_sibling_on_single
+        or has_standalone_koaza_remainder_risk
+    ):
+        return "low"
+    if (
+        bool(split_methods & _SPATIAL_SPLIT_METHODS)
+        or bool(tiers & _SPATIAL_CONFIDENCE_TIERS)
+        or is_partial
+        or has_deferred_conflict
+        or (bool(tiers) and not tiers.issubset(_HIGH_CONFIDENCE_TIERS))
     ):
         return "medium"
-    if "mlit_single_postcode" in split_methods or "single_conflict_postcode" in split_methods:
-        return "medium"
-    if "unnamed_land_remainder_fallback" in split_methods or "tier3_remainder" in match_tier_str:
-        return "low"
     return "high"
 
 
@@ -530,7 +578,85 @@ def _cmd_export_dist(
             )
         }
 
+        deferred_geojson = json.loads(
+            (tmp_build_dir / "deferred_areas.geojson").read_text(encoding="utf-8")
+        )
+        deferred_records: list[tuple[CrosswalkRecord, BaseGeometry]] = []
+        deferred_conflict_keys: set[tuple[str, str]] = set()
+        for idx, feat in enumerate(deferred_geojson.get("features", [])):
+            props = feat["properties"]
+            geom = shape(feat["geometry"])
+            muni_def = str(props.get("municipality") or "").strip()
+            conflicts_raw = str(props.get("conflict_postcodes") or "")
+            for pc in conflicts_raw.split(";"):
+                pc_clean = pc.strip()
+                if muni_def and pc_clean:
+                    deferred_conflict_keys.add((muni_def, pc_clean))
+            deferred_records.append(
+                (
+                    CrosswalkRecord(
+                        municipality=str(props.get("municipality") or ""),
+                        ward_name=str(props.get("ward_name") or ""),
+                        source_row=idx,
+                        key_code=str(props.get("key_code") or ""),
+                        s_name=str(props.get("s_name") or ""),
+                        s_name_norm="",
+                        postcode="",
+                        match_tier=str(props.get("match_tier") or ""),
+                        match_rule=str(props.get("defer_reason") or ""),
+                        conflict_postcodes=conflicts_raw,
+                    ),
+                    geom,
+                )
+            )
+
         areas_geojson = json.loads((tmp_build_dir / "areas.geojson").read_text(encoding="utf-8"))
+        mapped_area_keys: set[tuple[str, str]] = {
+            (
+                str(feat["properties"]["municipality"]).strip(),
+                str(feat["properties"]["postcode"]).strip(),
+            )
+            for feat in areas_geojson.get("features", [])
+        }
+
+        postal_rows = result["postal_rows"]
+        building_floor_keys: set[tuple[str, str]] = {
+            (ps.municipality, ps.postcode)
+            for ps in postal_status
+            if ps.category == "building_floor"
+        }
+        munis_with_remainder: set[str] = {
+            row.municipality for row in postal_rows if row.category == "remainder"
+        }
+        territorial_by_base: dict[tuple[str, str], list[Any]] = defaultdict(list)
+        for row in postal_rows:
+            if row.category in ("building_floor", "remainder") or not row.base_town_norm:
+                continue
+            territorial_by_base[(row.municipality, row.base_town_norm)].append(row)
+
+        unmapped_sibling_keys: set[tuple[str, str]] = set()
+        standalone_koaza_remainder_keys: set[tuple[str, str]] = set()
+        for (muni_b, _base_b), rows_b in territorial_by_base.items():
+            pcs_b = {r.postcode for r in rows_b}
+            if len(pcs_b) >= 2:
+                has_unmapped = any(
+                    (muni_b, pc) not in mapped_area_keys and (muni_b, pc) not in building_floor_keys
+                    for pc in pcs_b
+                )
+                if has_unmapped:
+                    for pc in pcs_b:
+                        if (muni_b, pc) in mapped_area_keys:
+                            unmapped_sibling_keys.add((muni_b, pc))
+            elif len(pcs_b) == 1 and muni_b in munis_with_remainder:
+                only_row = rows_b[0]
+                if (
+                    only_row.category == "banchi_split"
+                    and not only_row.is_other_catchall
+                    and bool(only_row.paren_detail)
+                    and (muni_b, only_row.postcode) in mapped_area_keys
+                ):
+                    standalone_koaza_remainder_keys.add((muni_b, only_row.postcode))
+
         areas_by_key: dict[tuple[str, str], dict[str, Any]] = {}
         merged_area_geoms: dict[tuple[str, str], BaseGeometry] = {}
 
@@ -542,14 +668,49 @@ def _cmd_export_dist(
             match_method = str(props.get("match_tier") or "")
             s_methods = split_methods_by_key.get((muni, postcode), set())
 
+            is_single_point_method = bool(
+                s_methods & {"mlit_single_postcode", "single_conflict_postcode"}
+            )
+            has_deferred_conflict = (muni, postcode) in deferred_conflict_keys
+            has_unmapped_sibling_on_single = (
+                is_single_point_method and (muni, postcode) in unmapped_sibling_keys
+            )
+            has_standalone_koaza_risk = (
+                is_single_point_method and (muni, postcode) in standalone_koaza_remainder_keys
+            )
+            is_partial = (
+                (muni, postcode) in partial_postcodes
+                or has_deferred_conflict
+                or has_unmapped_sibling_on_single
+                or has_standalone_koaza_risk
+            )
+
+            area_flags: set[str] = set()
+            if is_partial:
+                area_flags.add("partial_coverage")
+            if has_deferred_conflict:
+                area_flags.add("deferred_conflict_present")
+            if has_unmapped_sibling_on_single:
+                area_flags.add("unmapped_sibling_postcode")
+            if has_standalone_koaza_risk:
+                area_flags.add("standalone_koaza_remainder_risk")
+
             areas_by_key[(muni, postcode)] = {
                 "geom": geom,
                 "ward_name": str(props.get("ward_name") or ""),
                 "postal_town": str(props.get("postal_town") or ""),
-                "is_partial": (muni, postcode) in partial_postcodes,
+                "is_partial": is_partial,
                 "match_method": match_method,
                 "geometry_method": _derive_geometry_method(match_method, s_methods),
-                "confidence_level": _derive_confidence_level(match_method, s_methods),
+                "confidence_level": _derive_confidence_level(
+                    match_method,
+                    s_methods,
+                    is_partial=is_partial,
+                    has_deferred_conflict=has_deferred_conflict,
+                    has_unmapped_sibling_on_single=has_unmapped_sibling_on_single,
+                    has_standalone_koaza_remainder_risk=has_standalone_koaza_risk,
+                ),
+                "quality_flags": ";".join(sorted(area_flags)),
                 "reference_point_count": split_points_by_key.get((muni, postcode), 0),
                 "source_area_count": int(props.get("source_parts") or 0),
             }
@@ -572,31 +733,6 @@ def _cmd_export_dist(
             merged_area_geoms=merged_area_geoms,
             leaked_remainder_munis=leaked_remainder_munis,
         )
-
-        deferred_geojson = json.loads(
-            (tmp_build_dir / "deferred_areas.geojson").read_text(encoding="utf-8")
-        )
-        deferred_records: list[tuple[CrosswalkRecord, BaseGeometry]] = []
-        for idx, feat in enumerate(deferred_geojson.get("features", [])):
-            props = feat["properties"]
-            geom = shape(feat["geometry"])
-            deferred_records.append(
-                (
-                    CrosswalkRecord(
-                        municipality=str(props.get("municipality") or ""),
-                        ward_name=str(props.get("ward_name") or ""),
-                        source_row=idx,
-                        key_code=str(props.get("key_code") or ""),
-                        s_name=str(props.get("s_name") or ""),
-                        s_name_norm="",
-                        postcode="",
-                        match_tier=str(props.get("match_tier") or ""),
-                        match_rule=str(props.get("defer_reason") or ""),
-                        conflict_postcodes=str(props.get("conflict_postcodes") or ""),
-                    ),
-                    geom,
-                )
-            )
 
         summary = export_distribution(
             areas_by_key=areas_by_key,

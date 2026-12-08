@@ -427,7 +427,14 @@ def _build_areas_table(
             )
             allocation_method = str(stats.allocation_method or "")
             geometry_method = str(entry.get("geometry_method") or stats.geometry_method or "")
-            quality_flags = str(stats.quality_flags or "")
+            merged_flags = {
+                f.strip()
+                for raw in (stats.quality_flags, entry.get("quality_flags"))
+                if raw
+                for f in str(raw).split(";")
+                if f.strip()
+            }
+            quality_flags = ";".join(sorted(merged_flags))
             source_area_count = int(stats.source_area_count)
         else:
             area_m2 = round(geodesic_area_m2(multi_geom), 4)
@@ -504,6 +511,7 @@ def _build_areas_table(
                     "postal_code": postal_code,
                     "postal_town": postal_town,
                     "pref_code": pref_code,
+                    "quality_flags": quality_flags,
                     "source_area_count": source_area_count,
                     "ward_name": ward_name,
                 },

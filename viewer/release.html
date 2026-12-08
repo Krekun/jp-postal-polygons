@@ -109,6 +109,7 @@
             <p class="sec-label">色分け</p>
             <select id="colorMode" class="select-box">
               <option value="simple" selected>標準（青）</option>
+              <option value="confidence">信頼度（A/B/C）</option>
               <option value="density">人口密度</option>
             </select>
           </div>
@@ -203,7 +204,10 @@
     d2: tok("--map-density-2", "#5ec962"),
     d3: tok("--map-density-3", "#21918c"),
     d4: tok("--map-density-4", "#3b528b"),
-    d5: tok("--map-density-5", "#440154")
+    d5: tok("--map-density-5", "#440154"),
+    confHigh: tok("--conf-high", "#16a34a"),
+    confMedium: tok("--conf-medium", "#d97706"),
+    confLow: tok("--conf-low", "#dc2626")
   };
 
   const DIST_ROOT = isPublicSite ? "dist/v2026.12.1" : "../dist/v2026.12.1";
@@ -242,6 +246,16 @@
   }
 
   function resolvePopReason(p) {
+    const flags = new Set(String(p.quality_flags || "").split(";").map((s) => s.trim()).filter(Boolean));
+    if (flags.has("unmapped_sibling_postcode")) {
+      return "同一大字内の小字郵便番号が未割当のため、代表点1点のみで暫定確定しています（過大範囲・要注意）。";
+    }
+    if (flags.has("standalone_koaza_remainder_risk")) {
+      return "同一大字内に「その他」番号がなく残余区域と境界未分離の可能性があります（過大範囲・要注意）。";
+    }
+    if (flags.has("deferred_conflict_present")) {
+      return "同じ郵便番号を候補に含む割当保留エリアが隣に残っているため、収録範囲は一部のみです。";
+    }
     if (p.population_est == null) return "国勢調査で秘匿（非公表）または人口0人です。";
     if (p.is_partial) return "一部丁目・番地のみ地図化できたため、人口は過小値です。";
     const gm = String(p.geometry_method || "");
@@ -267,7 +281,10 @@
   function areaStyle(props) {
     const mode = document.getElementById("colorMode").value;
     let fill = C.exact;
-    if (mode === "density") {
+    if (mode === "confidence") {
+      const conf = String(props.confidence_level || "medium");
+      fill = conf === "high" ? C.confHigh : conf === "low" ? C.confLow : C.confMedium;
+    } else if (mode === "density") {
       const pop = Number(props.population_est || 0);
       const km2 = Math.max(0.001, Number(props.area_m2 || 0) / 1e6);
       const d = pop / km2;
@@ -286,7 +303,13 @@
     const box = document.getElementById("legendBox");
     const row = ([cls, lbl]) => `<div class="legend-item"><span class="swatch ${cls}"></span><span>${lbl}</span></div>`;
     let html = "";
-    if (mode === "density") {
+    if (mode === "confidence") {
+      html += [
+        ["swatch-conf-high", "緑：信頼度A（確定・全域）"],
+        ["swatch-conf-medium", "橙：信頼度B（空間推定・一部収録）"],
+        ["swatch-conf-low", "赤：信頼度C（暫定・要注意）"]
+      ].map(row).join("");
+    } else if (mode === "density") {
       html += [
         ["swatch-density-5", "15,000 人/km² 超"],
         ["swatch-density-3", "1,000〜15,000 人/km²"],
@@ -317,13 +340,19 @@
         `<div class="selected-card-reason">誤混入防止や位置情報不足のため割当を保留しています。関連候補: <code>${esc(p.conflict_postcodes || "-")}</code></div>`;
       return;
     }
+    const conf = String(p.confidence_level || "medium");
+    const confBadge = conf === "high"
+      ? `<span class="badge badge-conf-high">信頼度A（確定）</span>`
+      : conf === "low"
+        ? `<span class="badge badge-conf-low">信頼度C（暫定）</span>`
+        : `<span class="badge badge-conf-medium">信頼度B（推定・一部）</span>`;
     const partialBadge = p.is_partial
-      ? `<span class="badge badge-partial">一部のみ対応</span>`
-      : `<span class="badge badge-full">推定範囲あり</span>`;
+      ? `<span class="badge badge-partial">一部収録</span>`
+      : `<span class="badge badge-full">全域収録</span>`;
     const popText = p.population_est != null ? `${esc(fmtDec(p.population_est))} 人` : "秘匿(非公表) / 0人";
     const hhText = p.households_est != null ? `${esc(fmtDec(p.households_est))} 世帯` : "-";
     card.innerHTML =
-      `<div class="selected-card-head"><span class="selected-card-title">〒${esc(p.postal_code)}</span>${partialBadge}</div>` +
+      `<div class="selected-card-head"><span class="selected-card-title">〒${esc(p.postal_code)}</span><span>${confBadge} ${partialBadge}</span></div>` +
       `<div class="selected-card-town">${esc(p.ward_name || p.municipality_code)} ${esc(p.postal_town || "")}</div>` +
       `<div class="selected-card-pop">2020年推計人口: <b>${popText}</b> ／ 世帯: ${hhText}</div>` +
       `<div class="selected-card-reason">根拠: ${esc(resolvePopReason(p))}</div>`;
