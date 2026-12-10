@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import hashlib
 import io
 import json
 import os
+import sys
 import threading
 import time
 import urllib.error
 import urllib.request
 import uuid
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -24,6 +26,7 @@ from jp_postal_polygons.config import (
     POSTAL_URLS,
     RAW_DIR,
     ROOT_DIR,
+    SPECIAL_MANIFEST_PATH,
     RegionSpec,
     SourcesConfig,
     _extract_municipalities_for_prefs_from_postal,
@@ -46,6 +49,64 @@ REQUEST_TIMEOUT_SEC = 60
 MAX_RETRIES = 3
 POLITE_DELAY_SEC = 0.2
 _MANIFEST_WRITE_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def _interprocess_file_lock(lock_path: Path) -> Generator[None, None, None]:
+    """Acquire both an in-process threading lock and a cross-platform OS file lock."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with _MANIFEST_WRITE_LOCK, lock_path.open("a+b") as lock_fh:
+        if sys.platform == "win32":
+            import msvcrt
+
+            lock_fh.seek(0)
+            if lock_fh.tell() == 0 and lock_path.stat().st_size == 0:
+                lock_fh.write(b"\0")
+                lock_fh.flush()
+            lock_fh.seek(0)
+            msvcrt.locking(lock_fh.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                lock_fh.seek(0)
+                msvcrt.locking(lock_fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+
+
+def _atomic_write_json(target_path: Path, payload: dict) -> None:
+    """Write JSON atomically using a unique temp file under an inter-process lock."""
+    lock_path = target_path.parent / f".{target_path.name}.lock"
+    with _interprocess_file_lock(lock_path):
+        tmp_path = target_path.parent / (
+            f".{target_path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+        )
+        try:
+            tmp_path.write_text(
+                json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            os.replace(tmp_path, target_path)
+        finally:
+            if tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
+
+
+def _load_existing_special_manifest(path: Path = SPECIAL_MANIFEST_PATH) -> dict:
+    """Load existing data/special_manifest.json if present and valid JSON, else return empty dict."""
+    if not path.is_file():
+        return {}
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+        return loaded if isinstance(loaded, dict) else {}
+    except (json.JSONDecodeError, OSError):
+        return {}
 
 
 def _sha256_file(path: Path) -> str:
@@ -520,34 +581,20 @@ def fetch_region(
     if include_abr or merged_abr_pos:
         manifest[abr_pos_key] = {code: merged_abr_pos[code] for code in sorted(merged_abr_pos)}
 
-    # Preserve existing optional 'jigyosyo' key on normal fetch; update only when requested
-    jigyosyo_entry: dict[str, str | int] | None = None
-    if include_jigyosyo:
-        jigyosyo_entry = _fetch_jigyosyo(force=force, existing_manifest=existing_manifest)
-
+    # Write core manifest.json without ever adding special keys (preserving core manifest bytes).
     MANIFEST_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with _MANIFEST_WRITE_LOCK:
-        # Re-read latest manifest under lock to preserve concurrent updates (e.g. jigyosyo)
-        latest = _load_existing_manifest()
-        if jigyosyo_entry is not None:
-            manifest["jigyosyo"] = jigyosyo_entry
-        elif isinstance(latest.get("jigyosyo"), dict):
-            manifest["jigyosyo"] = dict(latest["jigyosyo"])
-        elif isinstance(existing_manifest.get("jigyosyo"), dict):
-            manifest["jigyosyo"] = dict(existing_manifest["jigyosyo"])
+    _atomic_write_json(MANIFEST_PATH, manifest)
 
-        tmp_manifest = MANIFEST_PATH.parent / (
-            f".{MANIFEST_PATH.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
-        )
-        try:
-            tmp_manifest.write_text(
-                json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
-                encoding="utf-8",
-            )
-            os.replace(tmp_manifest, MANIFEST_PATH)
-        finally:
-            if tmp_manifest.exists():
-                tmp_manifest.unlink(missing_ok=True)
+    # Record optional jigyosyo in dedicated sibling data/special_manifest.json so data/manifest.json
+    # stays 100% untouched across OSes and non-standard formatting.
+    if include_jigyosyo:
+        existing_special = _load_existing_special_manifest()
+        jigyosyo_entry = _fetch_jigyosyo(force=force, existing_manifest=existing_special)
+        updated_special = dict(existing_special)
+        updated_special["jigyosyo"] = jigyosyo_entry
+        SPECIAL_MANIFEST_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write_json(SPECIAL_MANIFEST_PATH, updated_special)
+
     return manifest
 
 
@@ -690,13 +737,17 @@ def verify_manifest(region: RegionSpec | None = None) -> dict:
     return manifest
 
 
-def verify_jigyosyo_manifest() -> dict[str, str | int]:
-    """Verify the optional 'jigyosyo' entry in data/manifest.json for special-postcodes builds."""
-    if not MANIFEST_PATH.is_file():
-        raise ValueError(f"Manifest file not found: {MANIFEST_PATH}")
-    manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+def verify_jigyosyo_manifest(
+    special_manifest_path: Path = SPECIAL_MANIFEST_PATH,
+) -> dict[str, str | int]:
+    """Verify the 'jigyosyo' entry in data/special_manifest.json for special-postcodes builds."""
+    if not special_manifest_path.is_file():
+        raise ValueError(f"Special manifest file not found: {special_manifest_path}")
+    manifest = json.loads(special_manifest_path.read_text(encoding="utf-8"))
     if not isinstance(manifest, dict) or "jigyosyo" not in manifest:
-        raise ValueError("Manifest missing required 'jigyosyo' section")
+        raise ValueError(
+            f"Special manifest missing required 'jigyosyo' section: {special_manifest_path}"
+        )
     entry = manifest["jigyosyo"]
     _verify_entry(entry, "jigyosyo")
     return entry

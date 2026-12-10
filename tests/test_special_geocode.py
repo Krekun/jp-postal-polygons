@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from jp_postal_polygons.special_postcodes.geocode import (
@@ -113,3 +115,61 @@ def test_explicit_chome_never_falls_back_to_bare_town_block() -> None:
     res_amb = idx.geocode(municipality_code="13101", town_key="丸の内", detail_key="1-2-3")
     assert res_amb.location_precision == "town"
     assert res_amb.geocode_reason == "ambiguous"
+
+
+def test_mlit_loaders_apply_municipality_crosswalk(tmp_path: Path) -> None:
+    """Should-fix: MLIT 19.0b & 20.0a loaders remap reorganized wards via municipality_crosswalk."""
+    import zipfile
+
+    from jp_postal_polygons.config import SourcesConfig
+    from jp_postal_polygons.crosswalk import load_municipality_crosswalk
+    from jp_postal_polygons.special_postcodes.geocode import (
+        _load_mlit_blocks_into_index,
+        _load_mlit_oaza_into_index,
+    )
+
+    sources = SourcesConfig(
+        estat_year=2020,
+        estat_survey_id="A002005212020",
+        estat_raw_subdir="estat",
+        estat_manifest_key="estat",
+        mlit_isj_version="20.0a",
+        mlit_isj_raw_subdir="mlit_isj",
+        mlit_oaza_isj_version="19.0b",
+        mlit_oaza_isj_raw_subdir="mlit_oaza_isj",
+        release_schema_version="1.0.0",
+        algorithm_version="1.0.0",
+    )
+    cw = load_municipality_crosswalk()
+
+    raw_dir = tmp_path / "raw"
+    (raw_dir / "mlit_oaza_isj").mkdir(parents=True)
+    (raw_dir / "mlit_isj").mkdir(parents=True)
+
+    oaza_csv = (
+        '"都道府県コード","都道府県名","市区町村コード","市区町村名","大字町丁目コード","大字町丁目名","緯度","経度"\r\n'
+        '"22","静岡県","22131","浜松市中区","221310001","板屋町","34.705","137.737"\r\n'
+        '"22","静岡県","22999","未知市","229990001","未知町","34.700","137.700"\r\n'
+    )
+    with zipfile.ZipFile(raw_dir / "mlit_oaza_isj" / "22000-19.0b.zip", "w") as zf:
+        zf.writestr("22_2025.csv", oaza_csv.encode("cp932"))
+
+    blk_csv = (
+        "市区町村名,大字・丁目名,街区符号・地番,緯度,経度\r\n"
+        "浜松市中区,板屋町,111,34.706,137.738\r\n"
+        "浜松市中央区,元城町,103,34.711,137.726\r\n"
+        "未知市,未知町,1,34.700,137.700\r\n"
+    )
+    with zipfile.ZipFile(raw_dir / "mlit_isj" / "22000-20.0a.zip", "w") as zf:
+        zf.writestr("22_2021.csv", blk_csv.encode("cp932"))
+
+    idx = ReferenceGeocodeIndex()
+    city_map = {("22", "浜松市中央区"): "22138"}
+    oaza_n = _load_mlit_oaza_into_index(raw_dir, ["22"], {"22138"}, city_map, sources, cw, idx)
+    blk_n = _load_mlit_blocks_into_index(raw_dir, ["22"], {"22138"}, city_map, sources, cw, idx)
+
+    assert oaza_n == 1
+    assert ("22138", "板屋町") in idx.mlit_oaza
+    assert blk_n == 2
+    assert ("22138", "板屋町", "111") in idx.mlit_blocks
+    assert ("22138", "元城町", "103") in idx.mlit_blocks

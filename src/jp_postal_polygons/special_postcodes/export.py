@@ -17,6 +17,7 @@ from jp_postal_polygons.config import (
     MANIFEST_PATH,
     RAW_DIR,
     ROOT_DIR,
+    SPECIAL_MANIFEST_PATH,
     RegionSpec,
     load_sources_config,
 )
@@ -96,29 +97,30 @@ def _snapshot_tree_hashes(root: Path) -> dict[str, str]:
 
 
 def _resolve_jigyosyo_from_manifest(
+    special_manifest_path: Path,
     manifest_path: Path,
     jigyosyo_zip_override: Path | None,
 ) -> tuple[Path, str | None, str | None]:
-    """Return (zip_path, expected_sha256, url) for jigyosyo."""
+    """Return (zip_path, expected_sha256, url) for jigyosyo from special_manifest.json."""
     if jigyosyo_zip_override is not None:
         return jigyosyo_zip_override, None, None
-    if not manifest_path.is_file():
-        raise FileNotFoundError(
-            f"Manifest not found ({manifest_path}); run 'jp-postal fetch --include-jigyosyo' or pass --jigyosyo-zip"
-        )
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    entry = manifest.get("jigyosyo")
-    if not isinstance(entry, dict):
-        raise ValueError(
-            "Manifest missing 'jigyosyo' section; run 'jp-postal fetch --include-jigyosyo' or pass --jigyosyo-zip"
-        )
-    rel_path = entry.get("relative_path") or entry.get("path")
-    sha = entry.get("sha256")
-    url = entry.get("url")
-    if not isinstance(rel_path, str) or not isinstance(sha, str):
-        raise ValueError(f"Malformed 'jigyosyo' manifest entry: {entry}")
-    zip_path = (ROOT_DIR / rel_path).resolve()
-    return zip_path, sha, (url if isinstance(url, str) else None)
+    for candidate in (special_manifest_path, manifest_path):
+        if not candidate.is_file():
+            continue
+        manifest = json.loads(candidate.read_text(encoding="utf-8"))
+        entry = manifest.get("jigyosyo") if isinstance(manifest, dict) else None
+        if isinstance(entry, dict):
+            rel_path = entry.get("relative_path") or entry.get("path")
+            sha = entry.get("sha256")
+            url = entry.get("url")
+            if not isinstance(rel_path, str) or not isinstance(sha, str):
+                raise ValueError(f"Malformed 'jigyosyo' manifest entry in {candidate}: {entry}")
+            zip_path = (ROOT_DIR / rel_path).resolve()
+            return zip_path, sha, (url if isinstance(url, str) else None)
+    raise ValueError(
+        f"JIGYOSYO manifest entry not found in {special_manifest_path}; "
+        "run 'jp-postal fetch --include-jigyosyo' or pass --jigyosyo-zip"
+    )
 
 
 def _parse_checksums_file(path: Path) -> dict[str, str]:
@@ -185,6 +187,7 @@ def export_special_postcodes(
     out_dir: Path,
     raw_dir: Path = RAW_DIR,
     manifest_path: Path = MANIFEST_PATH,
+    special_manifest_path: Path = SPECIAL_MANIFEST_PATH,
     postal_zip_path: Path | None = None,
     jigyosyo_zip_path: Path | None = None,
     jigyosyo_version: str | None = None,
@@ -208,13 +211,10 @@ def export_special_postcodes(
     core_areas_sha = _verify_core_dist_file(
         core_dist_dir, core_checksums, "japan_postal_areas.parquet"
     )
-    core_deferred_sha: str | None = None
-    if (core_dist_dir / "deferred_areas.parquet").is_file() or (
-        "deferred_areas.parquet" in core_checksums
-    ):
-        core_deferred_sha = _verify_core_dist_file(
-            core_dist_dir, core_checksums, "deferred_areas.parquet"
-        )
+    # deferred_areas.parquet is unconditionally required and verified against core checksums.sha256
+    core_deferred_sha = _verify_core_dist_file(
+        core_dist_dir, core_checksums, "deferred_areas.parquet"
+    )
 
     core_meta_path = core_dist_dir / "metadata.json"
     core_meta = json.loads(core_meta_path.read_text(encoding="utf-8"))
@@ -289,10 +289,9 @@ def export_special_postcodes(
         "region_id": region_spec.region_id,
         "postal_version": postal_version,
         "japan_postal_areas_sha256": core_areas_sha,
+        "deferred_areas_sha256": core_deferred_sha,
         "metadata_sha256": core_meta_sha,
     }
-    if core_deferred_sha is not None:
-        core_dist_manifest_entry["deferred_areas_sha256"] = core_deferred_sha
     manifest_inputs: dict[str, Any] = {
         "core_dist": core_dist_manifest_entry,
         "utf_ken_all": {
@@ -317,6 +316,7 @@ def export_special_postcodes(
 
     if "jigyosyo" in requested_sources:
         j_zip, j_expected_sha, j_url = _resolve_jigyosyo_from_manifest(
+            special_manifest_path=special_manifest_path,
             manifest_path=manifest_path,
             jigyosyo_zip_override=jigyosyo_zip_path,
         )

@@ -14,6 +14,7 @@ from pathlib import Path
 ROOT_DIR: Path = Path(__file__).resolve().parents[2]
 RAW_DIR: Path = ROOT_DIR / "data" / "raw"
 MANIFEST_PATH: Path = ROOT_DIR / "data" / "manifest.json"
+SPECIAL_MANIFEST_PATH: Path = ROOT_DIR / "data" / "special_manifest.json"
 REGIONS_CONFIG_PATH: Path = ROOT_DIR / "config" / "regions.json"
 SOURCES_CONFIG_PATH: Path = ROOT_DIR / "config" / "sources.json"
 MUNICIPALITY_CROSSWALK_PATH: Path = ROOT_DIR / "config" / "municipality_crosswalk.csv"

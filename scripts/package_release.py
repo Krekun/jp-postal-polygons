@@ -31,6 +31,7 @@ from typing import Any
 
 DEFAULT_VERSION = "v2026.12.2"
 DEFAULT_MANIFEST = Path("data/manifest.json")
+DEFAULT_SPECIAL_MANIFEST = Path("data/special_manifest.json")
 DEFAULT_POSTAL_ZIP = Path("data/raw/utf_ken_all.zip")
 DEFAULT_VIEWER_DIR = Path("viewer")
 DEFAULT_HF_REPO = "Krekun/jp-postal-polygons"
@@ -258,6 +259,14 @@ def _project_core_manifest_bytes(manifest_path: Path) -> bytes:
     return text.encode("utf-8")
 
 
+def _is_valid_sha256_hex(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(ch in "0123456789abcdef" for ch in value)
+    )
+
+
 def _verify_special_bundle(
     *,
     special_dist_dir: Path,
@@ -266,25 +275,38 @@ def _verify_special_bundle(
     dist_files: dict[str, Path],
     postal_zip: Path,
     manifest_path: Path,
+    special_manifest_path: Path,
     jigyosyo_zip: Path | None,
     postal_ver: str,
 ) -> tuple[dict[str, Path], dict[str, Any], dict[str, Any], list[tuple[str, Path | bytes]]]:
     """Strictly validate special dist version, region, core hashes, checksums, and jigyosyo ZIP."""
     special_files = collect_whitelisted_special_files(special_dist_dir)
 
-    # 1. Verify internal special checksums.sha256 before trusting any special payload
+    # 1. Verify internal special checksums.sha256: reject duplicates, missing, or extra entries
     cs_lines = special_files["checksums.sha256"].read_text(encoding="utf-8").splitlines()
     cs_map: dict[str, str] = {}
-    for line in cs_lines:
+    for line_no, line in enumerate(cs_lines, start=1):
         if not line.strip():
             continue
+        if "  " not in line:
+            raise ValueError(f"Malformed line {line_no} in special checksums.sha256")
         digest, rel = line.split("  ", 1)
-        cs_map[rel.strip()] = digest.strip().lower()
+        rel_clean = rel.strip()
+        if rel_clean in cs_map:
+            raise ValueError(f"Duplicate path in special checksums.sha256: {rel_clean}")
+        cs_map[rel_clean] = digest.strip().lower()
+
     required_payloads = tuple(f for f in SPECIAL_DIST_FILES if f != "checksums.sha256")
+    if set(cs_map.keys()) != set(required_payloads):
+        missing_cs = sorted(set(required_payloads) - set(cs_map.keys()))
+        extra_cs = sorted(set(cs_map.keys()) - set(required_payloads))
+        raise ValueError(
+            f"Special checksums.sha256 file set mismatch: missing={missing_cs}, extra={extra_cs}"
+        )
     for rel in required_payloads:
-        expected = cs_map.get(rel)
-        if not expected:
-            raise ValueError(f"Special checksums.sha256 missing entry for {rel}")
+        expected = cs_map[rel]
+        if not _is_valid_sha256_hex(expected):
+            raise ValueError(f"Invalid SHA-256 hex in special checksums.sha256 for {rel}")
         actual = sha256_file(special_files[rel]).lower()
         if actual != expected:
             raise ValueError(
@@ -298,7 +320,12 @@ def _verify_special_bundle(
     if not isinstance(special_metadata, dict) or not isinstance(special_manifest, dict):
         raise ValueError("Special metadata.json and special_manifest.json must be JSON objects")
 
-    # 2. Verify dataset_version alignment
+    # 2. Cross-validate core metadata, special metadata, and special manifest versions & regions
+    core_ver = core_metadata.get("dataset_version")
+    if core_ver != version:
+        raise ValueError(
+            f"Core dist dataset_version mismatch: expected {version!r}, got {core_ver!r}"
+        )
     sp_ver = special_metadata.get("dataset_version")
     if sp_ver != version:
         raise ValueError(
@@ -310,52 +337,50 @@ def _verify_special_bundle(
             f"Special manifest dataset_version mismatch: expected {version!r}, got {sp_manifest_ver!r}"
         )
 
-    # 3. Verify region_id alignment against core metadata quality_gate.region_id (when present)
     core_qg = _as_dict(core_metadata.get("quality_gate"))
     core_region = core_qg.get("region_id")
+    if not isinstance(core_region, str) or not core_region.strip():
+        raise ValueError(
+            "Core dist metadata.json missing required 'quality_gate.region_id' for --include-special"
+        )
     sp_region = special_metadata.get("region_id")
-    if isinstance(core_region, str) and core_region.strip() and sp_region != core_region:
+    if not isinstance(sp_region, str) or sp_region != core_region:
         raise ValueError(
             f"Special dist region_id mismatch: core has {core_region!r}, special has {sp_region!r}"
         )
 
-    # 4. Verify core dist and utf_ken_all input hashes recorded in special_manifest.json
+    # 3. Verify core dist (areas, deferred, metadata) and utf_ken_all hashes in special_manifest.json
     sp_inputs = _as_dict(special_manifest.get("inputs"))
     core_in = _as_dict(sp_inputs.get("core_dist"))
-    expected_areas_sha = str(core_in.get("japan_postal_areas_sha256", "")).strip().lower()
-    if len(expected_areas_sha) != 64:
+    if core_in.get("dataset_version") != version:
         raise ValueError(
-            "Special manifest missing valid inputs.core_dist.japan_postal_areas_sha256"
+            "Special manifest inputs.core_dist.dataset_version mismatch: "
+            f"expected {version!r}, got {core_in.get('dataset_version')!r}"
         )
-    actual_areas_sha = sha256_file(dist_files["japan_postal_areas.parquet"]).lower()
-    if actual_areas_sha != expected_areas_sha:
+    if core_in.get("region_id") != core_region:
         raise ValueError(
-            "Special manifest core japan_postal_areas.parquet SHA-256 mismatch: "
-            f"expected {expected_areas_sha}, got {actual_areas_sha}"
-        )
-
-    expected_meta_sha = str(core_in.get("metadata_sha256", "")).strip().lower()
-    if len(expected_meta_sha) != 64:
-        raise ValueError("Special manifest missing valid inputs.core_dist.metadata_sha256")
-    actual_meta_sha = sha256_file(dist_files["metadata.json"]).lower()
-    if actual_meta_sha != expected_meta_sha:
-        raise ValueError(
-            "Special manifest core metadata.json SHA-256 mismatch: "
-            f"expected {expected_meta_sha}, got {actual_meta_sha}"
+            "Special manifest inputs.core_dist.region_id mismatch: "
+            f"expected {core_region!r}, got {core_in.get('region_id')!r}"
         )
 
-    expected_def_sha = str(core_in.get("deferred_areas_sha256", "")).strip().lower()
-    if expected_def_sha:
-        actual_def_sha = sha256_file(dist_files["deferred_areas.parquet"]).lower()
-        if actual_def_sha != expected_def_sha:
+    for manifest_key, dist_rel in (
+        ("japan_postal_areas_sha256", "japan_postal_areas.parquet"),
+        ("deferred_areas_sha256", "deferred_areas.parquet"),
+        ("metadata_sha256", "metadata.json"),
+    ):
+        expected_sha = str(core_in.get(manifest_key, "")).strip().lower()
+        if not _is_valid_sha256_hex(expected_sha):
+            raise ValueError(f"Special manifest missing valid inputs.core_dist.{manifest_key}")
+        actual_sha = sha256_file(dist_files[dist_rel]).lower()
+        if actual_sha != expected_sha:
             raise ValueError(
-                "Special manifest core deferred_areas.parquet SHA-256 mismatch: "
-                f"expected {expected_def_sha}, got {actual_def_sha}"
+                f"Special manifest core {dist_rel} SHA-256 mismatch: "
+                f"expected {expected_sha}, got {actual_sha}"
             )
 
     postal_in = _as_dict(sp_inputs.get("utf_ken_all"))
     expected_postal_sha = str(postal_in.get("sha256", "")).strip().lower()
-    if len(expected_postal_sha) != 64:
+    if not _is_valid_sha256_hex(expected_postal_sha):
         raise ValueError("Special manifest missing valid inputs.utf_ken_all.sha256")
     actual_postal_sha = sha256_file(postal_zip).lower()
     if actual_postal_sha != expected_postal_sha:
@@ -364,25 +389,44 @@ def _verify_special_bundle(
             f"expected {expected_postal_sha}, got {actual_postal_sha}"
         )
 
-    # 5. Build special ZIP entries and strictly validate jigyosyo ZIP if included
+    # 4. Build special ZIP entries and strictly reconcile sources vs inputs.jigyosyo
     special_zip_entries: list[tuple[str, Path | bytes]] = [
         (name, special_files[name]) for name in SPECIAL_DIST_FILES
     ]
+    sp_sources = special_metadata.get("sources")
+    if not isinstance(sp_sources, list) or not sp_sources:
+        raise ValueError("Special metadata.json missing non-empty 'sources' list")
+    has_jigyosyo_source = "jigyosyo" in sp_sources
     jigyosyo_info = _as_dict(sp_inputs.get("jigyosyo"))
-    if jigyosyo_info:
+
+    if has_jigyosyo_source and not jigyosyo_info:
+        raise ValueError(
+            "Special metadata includes 'jigyosyo' in sources, but special_manifest.json "
+            "is missing required inputs.jigyosyo section"
+        )
+    if not has_jigyosyo_source and jigyosyo_info:
+        raise ValueError(
+            "Special manifest contains inputs.jigyosyo, but 'jigyosyo' is not in special metadata sources"
+        )
+
+    if has_jigyosyo_source:
         expected_j_sha = str(jigyosyo_info.get("sha256", "")).strip().lower()
-        if len(expected_j_sha) != 64 or any(c not in "0123456789abcdef" for c in expected_j_sha):
+        if not _is_valid_sha256_hex(expected_j_sha):
             raise ValueError(
                 f"Special manifest inputs.jigyosyo.sha256 must be a valid 64-char hex digest, got {expected_j_sha!r}"
             )
         j_filename = str(jigyosyo_info.get("filename") or f"jigyosyo_{postal_ver}.zip")
         resolved_j_zip = jigyosyo_zip
         if resolved_j_zip is None:
-            manifest_obj = json.loads(manifest_path.read_text(encoding="utf-8"))
-            j_entry = _as_dict(manifest_obj.get("jigyosyo"))
-            j_rel = j_entry.get("relative_path") or j_entry.get("path")
-            if isinstance(j_rel, str) and j_rel.strip():
-                resolved_j_zip = Path(j_rel)
+            for cand_manifest in (special_manifest_path, manifest_path):
+                if not cand_manifest.is_file():
+                    continue
+                manifest_obj = json.loads(cand_manifest.read_text(encoding="utf-8"))
+                j_entry = _as_dict(manifest_obj.get("jigyosyo"))
+                j_rel = j_entry.get("relative_path") or j_entry.get("path")
+                if isinstance(j_rel, str) and j_rel.strip():
+                    resolved_j_zip = Path(j_rel)
+                    break
         if resolved_j_zip is None or not resolved_j_zip.is_file():
             raise FileNotFoundError(
                 "Special manifest includes jigyosyo, but jigyosyo.zip was not found; "
@@ -1138,6 +1182,7 @@ def package_release(
     license_data_path: Path | None = None,
     include_special: bool = False,
     special_dist_dir: Path | None = None,
+    special_manifest_path: Path = DEFAULT_SPECIAL_MANIFEST,
     jigyosyo_zip: Path | None = None,
 ) -> dict[str, Path]:
     """Stage GitHub, Hugging Face, Cloudflare site, and release notes outputs."""
@@ -1198,6 +1243,7 @@ def package_release(
             dist_files=dist_files,
             postal_zip=postal_zip,
             manifest_path=manifest_path,
+            special_manifest_path=special_manifest_path,
             jigyosyo_zip=jigyosyo_zip,
             postal_ver=postal_ver,
         )

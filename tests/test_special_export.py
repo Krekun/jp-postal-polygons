@@ -255,6 +255,31 @@ def test_export_special_atomic_reproducible_and_strict_guards(tmp_path: Path) ->
             postal_zip_path=swapped_postal,
         )
 
+    # Must-fix #1: missing deferred_areas.parquet + missing checksum entry is unconditionally rejected
+    no_def_core = tmp_path / "dist" / "no_deferred"
+    _make_mini_core_dist(no_def_core, region_id="tokyo23")
+    (no_def_core / "deferred_areas.parquet").unlink()
+    kept_lines = [
+        line
+        for line in (no_def_core / "checksums.sha256").read_text(encoding="utf-8").splitlines()
+        if "deferred_areas.parquet" not in line
+    ]
+    (no_def_core / "checksums.sha256").write_text(
+        "\n".join(kept_lines) + "\n", encoding="utf-8", newline="\n"
+    )
+    with pytest.raises(FileNotFoundError, match="deferred_areas.parquet"):
+        export_special_postcodes(
+            region_spec=spec,
+            dataset_version="v2026.12.2",
+            postal_version="2026.12",
+            sources=["building-floor"],
+            core_dist_dir=no_def_core,
+            out_dir=tmp_path / "dist" / "special-postcodes" / "no_def_out",
+            raw_dir=raw_dir,
+            manifest_path=manifest_path,
+            postal_zip_path=postal_zip,
+        )
+
     out_dir = tmp_path / "dist" / "special-postcodes" / "v2026.12.2"
     meta = export_special_postcodes(
         region_spec=spec,

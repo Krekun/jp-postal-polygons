@@ -12,7 +12,7 @@ from types import ModuleType
 
 import pyarrow as pa
 import pyarrow.parquet as pq
-from shapely.geometry import Point, Polygon
+from shapely.geometry import Polygon
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_PKG_DIR = REPO_ROOT / "src" / "jp_postal_polygons"
@@ -354,32 +354,66 @@ def test_invariance_verifier_clean_and_mutations(tmp_path: Path) -> None:
 
 
 def test_gate_f_special_invariants_detect_violations(tmp_path: Path) -> None:
-    """Gate F catches abolished rows, forbidden census columns, and geom/precision mismatch."""
+    """Gate F enforces official v1 Arrow schemas, abolished-row exclusion, and per-postcode summary."""
+    from jp_postal_polygons.special_postcodes.schema import (
+        SpecialPostcodeRecord,
+        build_detail_table,
+        build_summary_table,
+    )
+
     sp_dir = tmp_path / "special"
     sp_dir.mkdir()
-    pt_wkb = Point(139.767, 35.681).wkb
 
-    detail = pa.table(
-        {
-            "source": pa.array(["jigyosyo"], type=pa.string()),
-            "source_sha256": pa.array(["0" * 64], type=pa.string()),
-            "source_row": pa.array([1], type=pa.int32()),
-            "postcode": pa.array(["1008999"], type=pa.string()),
-            "update_code": pa.array(["0"], type=pa.string()),
-            "location_precision": pa.array(["block"], type=pa.string()),
-            "geometry": pa.array([pt_wkb], type=pa.binary()),
-        }
+    rec = SpecialPostcodeRecord(
+        source="jigyosyo",
+        source_version="2026.12",
+        source_sha256="0" * 64,
+        source_row=1,
+        kind="large_office",
+        postcode="1008999",
+        municipality_code="13101",
+        pref_code="13",
+        pref_raw="東京都",
+        city_raw="千代田区",
+        town_raw="丸の内",
+        address_detail_raw="１－１－１",
+        office_kana_raw="ﾃｽﾄ",
+        office_name_raw="テスト",
+        old_postcode_raw="100",
+        handling_office_raw="銀座",
+        code_type="0",
+        multi_flag="0",
+        update_code="0",
+        is_pobox=False,
+        pobox_suffix_raw=None,
+        town_key="丸の内",
+        address_detail_key="1-1-1",
+        building_id=None,
+        building_name=None,
+        floor_label=None,
+        floor_number=None,
+        parent_postcode="1000005",
+        location_precision="block",
+        geocode_method="mlit_20_0a_block",
+        location_ref="mlit20a:13101:丸の内1丁目:1",
+        geocode_reason="matched",
+        lon=139.767,
+        lat=35.681,
     )
-    summary = pa.table(
-        {
-            "postcode": pa.array(["1008999"], type=pa.string()),
-            "record_count": pa.array([1], type=pa.int32()),
-            "located_record_count": pa.array([1], type=pa.int32()),
-        }
-    )
+    detail = build_detail_table([rec])
+    summary = build_summary_table([rec])
     pq.write_table(detail, sp_dir / "special_postcodes.parquet")
     pq.write_table(summary, sp_dir / "special_postcode_summary.parquet")
     assert verifier.verify_special_reproducibility(sp_dir, sp_dir) == []
+
+    # Partial schema (dropped columns) MUST be rejected by Gate F
+    pq.write_table(
+        summary.select(["postcode", "record_count", "located_record_count"]),
+        sp_dir / "special_postcode_summary.parquet",
+    )
+    errs_partial = verifier.verify_special_reproducibility(sp_dir)
+    assert any("does not match official v1 schema" in e for e in errs_partial)
+    pq.write_table(summary, sp_dir / "special_postcode_summary.parquet")
 
     # Inject update_code == '5'
     bad_detail = detail.set_column(

@@ -49,17 +49,49 @@ PROVENANCE_METADATA_KEYS: frozenset[str] = frozenset(
     }
 )
 
-FORBIDDEN_SPECIAL_COLUMNS: frozenset[str] = frozenset(
-    {
-        "population_est",
-        "households_est",
-        "population_density_km2",
-        "household_density_km2",
-        "area_weight",
-        "allocated_population",
-        "allocated_households",
-        "area_m2",
-    }
+EXPECTED_SPECIAL_DETAIL_SCHEMA: tuple[tuple[str, str, bool], ...] = (
+    ("source", "string", False),
+    ("source_version", "string", False),
+    ("source_sha256", "string", False),
+    ("source_row", "int32", False),
+    ("kind", "string", False),
+    ("postcode", "string", False),
+    ("municipality_code", "string", False),
+    ("pref_code", "string", False),
+    ("pref_raw", "string", False),
+    ("city_raw", "string", False),
+    ("town_raw", "string", False),
+    ("address_detail_raw", "string", True),
+    ("office_kana_raw", "string", True),
+    ("office_name_raw", "string", True),
+    ("old_postcode_raw", "string", True),
+    ("handling_office_raw", "string", True),
+    ("code_type", "string", True),
+    ("multi_flag", "string", True),
+    ("update_code", "string", True),
+    ("is_pobox", "bool", False),
+    ("pobox_suffix_raw", "string", True),
+    ("town_key", "string", True),
+    ("address_detail_key", "string", True),
+    ("building_id", "string", True),
+    ("building_name", "string", True),
+    ("floor_label", "string", True),
+    ("floor_number", "int16", True),
+    ("parent_postcode", "string", True),
+    ("location_precision", "string", False),
+    ("geocode_method", "string", False),
+    ("location_ref", "string", True),
+    ("geocode_reason", "string", False),
+    ("geometry", "binary", True),
+)
+
+EXPECTED_SPECIAL_SUMMARY_SCHEMA: tuple[tuple[str, str, bool], ...] = (
+    ("postcode", "string", False),
+    ("record_count", "int32", False),
+    ("kinds", "list<element: string not null>", False),
+    ("municipality_codes", "list<element: string not null>", False),
+    ("raw_address_count", "int32", False),
+    ("located_record_count", "int32", False),
 )
 
 
@@ -467,34 +499,20 @@ def verify_special_reproducibility(
     detail_tbl = pq.read_table(detail_path)
     summary_tbl = pq.read_table(summary_path)
 
-    forbidden_detail = set(detail_tbl.schema.names) & FORBIDDEN_SPECIAL_COLUMNS
-    if forbidden_detail:
-        errors.append(
-            f"[Gate F] Forbidden census/area columns in detail table: {sorted(forbidden_detail)}"
-        )
-    forbidden_summary = set(summary_tbl.schema.names) & FORBIDDEN_SPECIAL_COLUMNS
-    if forbidden_summary:
-        errors.append(
-            f"[Gate F] Forbidden census/area columns in summary table: {sorted(forbidden_summary)}"
-        )
+    # Strict official Arrow schema verification for both tables (no partial-schema bypass)
+    actual_detail_schema = tuple((f.name, str(f.type), bool(f.nullable)) for f in detail_tbl.schema)
+    if actual_detail_schema != EXPECTED_SPECIAL_DETAIL_SCHEMA:
+        errors.append("[Gate F] special_postcodes.parquet schema does not match official v1 schema")
+        return errors
 
-    # Validate expected summary columns (no representative name/address/point allowed)
-    expected_summary_cols = {
-        "postcode",
-        "record_count",
-        "kinds",
-        "municipality_codes",
-        "raw_address_count",
-        "located_record_count",
-    }
-    actual_summary_cols = set(summary_tbl.schema.names)
-    if not expected_summary_cols.issubset(actual_summary_cols):
-        missing_cols = sorted(expected_summary_cols - actual_summary_cols)
-        if missing_cols != ["kinds", "municipality_codes", "raw_address_count"]:
-            errors.append(f"[Gate F] Summary table missing expected columns: {missing_cols}")
-    extra_summary_cols = sorted(actual_summary_cols - expected_summary_cols)
-    if extra_summary_cols:
-        errors.append(f"[Gate F] Summary table has forbidden extra columns: {extra_summary_cols}")
+    actual_summary_schema = tuple(
+        (f.name, str(f.type), bool(f.nullable)) for f in summary_tbl.schema
+    )
+    if actual_summary_schema != EXPECTED_SPECIAL_SUMMARY_SCHEMA:
+        errors.append(
+            "[Gate F] special_postcode_summary.parquet schema does not match official v1 schema"
+        )
+        return errors
 
     # Check PK uniqueness: (source, source_sha256, source_row)
     sources = detail_tbl.column("source").to_pylist()
@@ -526,7 +544,7 @@ def verify_special_reproducibility(
         if not is_null:
             located_detail += 1
 
-    # Check summary PK uniqueness and exact per-postcode recomputation against detail table
+    # Check summary PK uniqueness and mandatory per-postcode recomputation against detail table
     sum_postcodes = summary_tbl.column("postcode").to_pylist()
     if len(sum_postcodes) != len(set(sum_postcodes)):
         errors.append("[Gate F] Duplicate postcodes in special_postcode_summary.parquet")
@@ -547,69 +565,59 @@ def verify_special_reproducibility(
             f"[Gate F] sum(summary.located_record_count)={sum_located} != located_detail={located_detail}"
         )
 
-    # Full per-postcode recomputation when full detail + summary columns are present
-    has_full_cols = expected_summary_cols.issubset(actual_summary_cols) and {
-        "kind",
-        "municipality_code",
-        "pref_raw",
-        "city_raw",
-        "town_raw",
-        "address_detail_raw",
-    }.issubset(set(detail_tbl.schema.names))
-    if has_full_cols:
-        by_pc: dict[str, dict[str, Any]] = {}
-        kinds_col = detail_tbl.column("kind").to_pylist()
-        munis_col = detail_tbl.column("municipality_code").to_pylist()
-        pref_col = detail_tbl.column("pref_raw").to_pylist()
-        city_col = detail_tbl.column("city_raw").to_pylist()
-        town_col = detail_tbl.column("town_raw").to_pylist()
-        det_col = detail_tbl.column("address_detail_raw").to_pylist()
-        for pc, k, m, pr, ci, tw, dt, gm in zip(
-            postcodes,
-            kinds_col,
-            munis_col,
-            pref_col,
-            city_col,
-            town_col,
-            det_col,
-            geoms,
-            strict=True,
-        ):
-            acc = by_pc.setdefault(
-                pc,
-                {"count": 0, "kinds": set(), "munis": set(), "addrs": set(), "located": 0},
-            )
-            acc["count"] += 1
-            acc["kinds"].add(k)
-            acc["munis"].add(m)
-            acc["addrs"].add((pr, ci, tw, dt))
-            if gm is not None:
-                acc["located"] += 1
-
-        expected_rows = [
-            (
-                pc,
-                acc["count"],
-                sorted(acc["kinds"]),
-                sorted(acc["munis"]),
-                len(acc["addrs"]),
-                acc["located"],
-            )
-            for pc, acc in sorted(by_pc.items())
-        ]
-        actual_rows = list(
-            zip(
-                summary_tbl.column("postcode").to_pylist(),
-                summary_tbl.column("record_count").to_pylist(),
-                summary_tbl.column("kinds").to_pylist(),
-                summary_tbl.column("municipality_codes").to_pylist(),
-                summary_tbl.column("raw_address_count").to_pylist(),
-                summary_tbl.column("located_record_count").to_pylist(),
-                strict=True,
-            )
+    by_pc: dict[str, dict[str, Any]] = {}
+    kinds_col = detail_tbl.column("kind").to_pylist()
+    munis_col = detail_tbl.column("municipality_code").to_pylist()
+    pref_col = detail_tbl.column("pref_raw").to_pylist()
+    city_col = detail_tbl.column("city_raw").to_pylist()
+    town_col = detail_tbl.column("town_raw").to_pylist()
+    det_col = detail_tbl.column("address_detail_raw").to_pylist()
+    for pc, k, m, pr, ci, tw, dt, gm in zip(
+        postcodes,
+        kinds_col,
+        munis_col,
+        pref_col,
+        city_col,
+        town_col,
+        det_col,
+        geoms,
+        strict=True,
+    ):
+        acc = by_pc.setdefault(
+            pc,
+            {"count": 0, "kinds": set(), "munis": set(), "addrs": set(), "located": 0},
         )
-        if actual_rows != expected_rows:
-            errors.append("[Gate F] Per-postcode summary recomputation does not match detail table")
+        acc["count"] += 1
+        acc["kinds"].add(k)
+        acc["munis"].add(m)
+        acc["addrs"].add((pr, ci, tw, dt))
+        if gm is not None:
+            acc["located"] += 1
+
+    expected_rows = [
+        (
+            pc,
+            acc["count"],
+            sorted(acc["kinds"]),
+            sorted(acc["munis"]),
+            len(acc["addrs"]),
+            acc["located"],
+        )
+        for pc, acc in sorted(by_pc.items())
+    ]
+    actual_rows = list(
+        zip(
+            summary_tbl.column("postcode").to_pylist(),
+            summary_tbl.column("record_count").to_pylist(),
+            summary_tbl.column("kinds").to_pylist(),
+            summary_tbl.column("municipality_codes").to_pylist(),
+            summary_tbl.column("raw_address_count").to_pylist(),
+            summary_tbl.column("located_record_count").to_pylist(),
+            strict=True,
+        )
+    )
+    if actual_rows != expected_rows:
+        errors.append("[Gate F] Per-postcode summary recomputation does not match detail table")
 
     return errors
 
@@ -622,11 +630,17 @@ def _build_parser() -> argparse.ArgumentParser:
 
     snap_p = sub.add_parser("snapshot", help="Capture a core distribution baseline JSON.")
     snap_p.add_argument("--dist-dir", type=Path, required=True)
+    snap_p.add_argument("--output-dir", type=Path, default=None)
+    snap_p.add_argument("--analytics-db", type=Path, default=None)
     snap_p.add_argument("--out", type=Path, required=True)
 
     cmp_p = sub.add_parser("compare", help="Compare baseline JSON or dist dir against candidate.")
     cmp_p.add_argument("--baseline", type=Path, required=True, help="Baseline JSON or dist dir.")
     cmp_p.add_argument("--candidate", type=Path, required=True, help="Candidate dist dir.")
+    cmp_p.add_argument("--baseline-output-dir", type=Path, default=None)
+    cmp_p.add_argument("--candidate-output-dir", type=Path, default=None)
+    cmp_p.add_argument("--baseline-analytics-db", type=Path, default=None)
+    cmp_p.add_argument("--candidate-analytics-db", type=Path, default=None)
     cmp_p.add_argument("--mode", choices=("exact", "build"), default="exact")
 
     pkg_p = sub.add_parser("check-packaging", help="Gate E: compare staging OFF vs ON.")
@@ -652,7 +666,11 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
-        snap = snapshot_core_dist(args.dist_dir)
+        snap = snapshot_core_dist(
+            args.dist_dir,
+            output_dir=args.output_dir,
+            analytics_db_path=args.analytics_db,
+        )
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(
             json.dumps(snap, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
@@ -665,11 +683,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "compare":
         base_dist = args.baseline if args.baseline.is_dir() else None
         baseline = (
-            snapshot_core_dist(args.baseline)
+            snapshot_core_dist(
+                args.baseline,
+                output_dir=args.baseline_output_dir,
+                analytics_db_path=args.baseline_analytics_db,
+            )
             if args.baseline.is_dir()
             else json.loads(args.baseline.read_text(encoding="utf-8"))
         )
-        candidate = snapshot_core_dist(args.candidate)
+        candidate = snapshot_core_dist(
+            args.candidate,
+            output_dir=args.candidate_output_dir,
+            analytics_db_path=args.candidate_analytics_db,
+        )
         errors = compare_snapshots(
             baseline,
             candidate,
