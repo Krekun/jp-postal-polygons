@@ -41,9 +41,9 @@ class BuildingOverrideEntry:
 def load_building_overrides(
     path: Path = DEFAULT_BUILDINGS_CONFIG_PATH,
 ) -> dict[str, BuildingOverrideEntry]:
-    """Load audited building-to-parent mapping from CSV, rejecting duplicate building_ids."""
+    """Load audited building-to-parent mapping from CSV, rejecting missing file or duplicates."""
     if not path.is_file():
-        return {}
+        raise FileNotFoundError(f"Buildings config CSV not found: {path}")
     entries: dict[str, BuildingOverrideEntry] = {}
     with path.open("r", encoding="utf-8-sig", newline="") as fh:
         reader = csv.DictReader(fh)
@@ -201,10 +201,12 @@ def extract_building_floor_records(
             (row_num, row, parent_town_norm, bldg_name_norm, floor_label, prefix_raw)
         )
 
-    # Audit collisions: two different raw prefixes mapping to the same building_id
+    # Audit collisions: two different raw prefixes mapping to the same building_id must fail closed
     collisions = {
         bid: sorted(prefs) for bid, prefs in building_raw_prefixes.items() if len(prefs) > 1
     }
+    if collisions:
+        raise ValueError(f"Detected building_id collisions across raw prefixes: {collisions}")
 
     records: list[SpecialPostcodeRecord] = []
     building_results: dict[str, GeocodeResult] = {}

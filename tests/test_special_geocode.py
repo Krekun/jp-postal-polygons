@@ -88,3 +88,28 @@ def test_validate_point_coords_rejects_nan_and_zero() -> None:
         validate_point_coords(0.0, 0.0)
     with pytest.raises(ValueError, match="Out-of-range"):
         validate_point_coords(200.0, 35.6)
+
+
+def test_explicit_chome_never_falls_back_to_bare_town_block() -> None:
+    """Must-fix #5: when chome block is missing/ambiguous, downgrade to town (never bare-town block)."""
+    idx = ReferenceGeocodeIndex()
+    # Bare town '丸の内' block 2 exists, but '丸の内1丁目' block 2 is missing!
+    idx.mlit_blocks[("13101", "丸の内", "2")].append((139.760, 35.680, "mlit20a:wrong_block"))
+    idx.mlit_oaza[("13101", "丸の内1丁目")].append((139.765, 35.681, "mlit19b:13101001"))
+    idx.finalize_dictionaries()
+
+    res = idx.geocode(municipality_code="13101", town_key="丸の内", detail_key="1-2-3")
+    assert res.location_precision == "town"
+    assert res.geocode_method == "mlit_19_0b_oaza"
+    assert res.location_ref == "mlit19b:13101001"
+
+    # Also when '丸の内1丁目' block 2 is ambiguous, must NOT fall back to bare '丸の内' block 2
+    idx.mlit_blocks[("13101", "丸の内1丁目", "2")].extend(
+        [
+            (139.761, 35.681, "mlit20a:a"),
+            (139.769, 35.689, "mlit20a:b"),
+        ]
+    )
+    res_amb = idx.geocode(municipality_code="13101", town_key="丸の内", detail_key="1-2-3")
+    assert res_amb.location_precision == "town"
+    assert res_amb.geocode_reason == "ambiguous"

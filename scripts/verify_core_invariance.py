@@ -214,7 +214,52 @@ def snapshot_duckdb_views(dist_dir: Path) -> dict[str, dict[str, Any]]:
         con.close()
 
 
-def snapshot_core_dist(dist_dir: Path) -> dict[str, Any]:
+def snapshot_analytics_db(db_path: Path) -> dict[str, Any]:
+    """Snapshot table/view list and order-independent result hashes for analytics.duckdb."""
+    if not db_path.is_file():
+        raise FileNotFoundError(f"analytics.duckdb not found: {db_path}")
+    con = duckdb.connect(str(db_path), read_only=True)
+    try:
+        objs = con.sql(
+            "SELECT table_name, table_type FROM information_schema.tables "
+            "WHERE table_schema = 'main' ORDER BY table_name"
+        ).fetchall()
+        results: dict[str, Any] = {}
+        for name, ttype in objs:
+            rel = con.sql(f'SELECT * FROM "{name}"')
+            rows = rel.fetchall()
+            row_hashes: list[bytes] = []
+            for row in rows:
+                h = hashlib.sha256()
+                for val in row:
+                    enc = _encode_scalar(val)
+                    h.update(struct.pack("!I", len(enc)))
+                    h.update(enc)
+                row_hashes.append(h.digest())
+            row_hashes.sort()
+            md = hashlib.sha256()
+            for rh in row_hashes:
+                md.update(rh)
+            results[name] = {
+                "type": str(ttype),
+                "columns": [
+                    {"name": c, "type": str(t)}
+                    for c, t in zip(rel.columns, rel.dtypes, strict=True)
+                ],
+                "row_count": len(rows),
+                "multiset_sha256": md.hexdigest(),
+            }
+        return results
+    finally:
+        con.close()
+
+
+def snapshot_core_dist(
+    dist_dir: Path,
+    *,
+    output_dir: Path | None = None,
+    analytics_db_path: Path | None = None,
+) -> dict[str, Any]:
     """Capture a complete Gates A-D invariance snapshot for a core distribution directory."""
     if not dist_dir.is_dir():
         raise FileNotFoundError(f"Distribution directory not found: {dist_dir}")
@@ -237,13 +282,18 @@ def snapshot_core_dist(dist_dir: Path) -> dict[str, Any]:
 
     views = snapshot_duckdb_views(dist_dir)
 
-    return {
+    snap: dict[str, Any] = {
         "schema_version": 1,
         "files": files,
         "parquets": parquets,
         "metadata_core": _strip_provenance(metadata),
         "views": views,
     }
+    if output_dir is not None and output_dir.is_dir():
+        snap["output_files"] = snapshot_directory_tree(output_dir)
+    if analytics_db_path is not None and analytics_db_path.is_file():
+        snap["analytics_db"] = snapshot_analytics_db(analytics_db_path)
+    return snap
 
 
 def _parse_checksums_file(path: Path) -> dict[str, str]:
@@ -323,6 +373,16 @@ def compare_snapshots(
     for view_name in CORE_VIEW_NAMES:
         if base_views.get(view_name) != cand_views.get(view_name):
             errors.append(f"[Gate D] DuckDB view mismatch for {view_name}")
+
+    if ("output_files" in baseline or "output_files" in candidate) and baseline.get(
+        "output_files"
+    ) != candidate.get("output_files"):
+        errors.append("[Gate A] output/ directory tree changed")
+
+    if ("analytics_db" in baseline or "analytics_db" in candidate) and baseline.get(
+        "analytics_db"
+    ) != candidate.get("analytics_db"):
+        errors.append("[Gate D] analytics.duckdb tables/views/results changed")
 
     return errors
 
@@ -407,11 +467,34 @@ def verify_special_reproducibility(
     detail_tbl = pq.read_table(detail_path)
     summary_tbl = pq.read_table(summary_path)
 
-    forbidden_present = set(detail_tbl.schema.names) & FORBIDDEN_SPECIAL_COLUMNS
-    if forbidden_present:
+    forbidden_detail = set(detail_tbl.schema.names) & FORBIDDEN_SPECIAL_COLUMNS
+    if forbidden_detail:
         errors.append(
-            f"[Gate F] Forbidden census/area columns in detail table: {sorted(forbidden_present)}"
+            f"[Gate F] Forbidden census/area columns in detail table: {sorted(forbidden_detail)}"
         )
+    forbidden_summary = set(summary_tbl.schema.names) & FORBIDDEN_SPECIAL_COLUMNS
+    if forbidden_summary:
+        errors.append(
+            f"[Gate F] Forbidden census/area columns in summary table: {sorted(forbidden_summary)}"
+        )
+
+    # Validate expected summary columns (no representative name/address/point allowed)
+    expected_summary_cols = {
+        "postcode",
+        "record_count",
+        "kinds",
+        "municipality_codes",
+        "raw_address_count",
+        "located_record_count",
+    }
+    actual_summary_cols = set(summary_tbl.schema.names)
+    if not expected_summary_cols.issubset(actual_summary_cols):
+        missing_cols = sorted(expected_summary_cols - actual_summary_cols)
+        if missing_cols != ["kinds", "municipality_codes", "raw_address_count"]:
+            errors.append(f"[Gate F] Summary table missing expected columns: {missing_cols}")
+    extra_summary_cols = sorted(actual_summary_cols - expected_summary_cols)
+    if extra_summary_cols:
+        errors.append(f"[Gate F] Summary table has forbidden extra columns: {extra_summary_cols}")
 
     # Check PK uniqueness: (source, source_sha256, source_row)
     sources = detail_tbl.column("source").to_pylist()
@@ -429,6 +512,7 @@ def verify_special_reproducibility(
     # Check geometry IS NULL <=> location_precision == 'unlocated'
     geoms = detail_tbl.column("geometry").to_pylist()
     precs = detail_tbl.column("location_precision").to_pylist()
+    postcodes = detail_tbl.column("postcode").to_pylist()
     located_detail = 0
     for idx, (geom, prec) in enumerate(zip(geoms, precs, strict=True)):
         is_null = geom is None
@@ -442,10 +526,14 @@ def verify_special_reproducibility(
         if not is_null:
             located_detail += 1
 
-    # Check summary consistency
+    # Check summary PK uniqueness and exact per-postcode recomputation against detail table
     sum_postcodes = summary_tbl.column("postcode").to_pylist()
     if len(sum_postcodes) != len(set(sum_postcodes)):
         errors.append("[Gate F] Duplicate postcodes in special_postcode_summary.parquet")
+    if sum_postcodes != sorted(sum_postcodes):
+        errors.append(
+            "[Gate F] special_postcode_summary.parquet is not sorted ascending by postcode"
+        )
 
     sum_records = sum(summary_tbl.column("record_count").to_pylist())
     if sum_records != detail_tbl.num_rows:
@@ -458,6 +546,70 @@ def verify_special_reproducibility(
         errors.append(
             f"[Gate F] sum(summary.located_record_count)={sum_located} != located_detail={located_detail}"
         )
+
+    # Full per-postcode recomputation when full detail + summary columns are present
+    has_full_cols = expected_summary_cols.issubset(actual_summary_cols) and {
+        "kind",
+        "municipality_code",
+        "pref_raw",
+        "city_raw",
+        "town_raw",
+        "address_detail_raw",
+    }.issubset(set(detail_tbl.schema.names))
+    if has_full_cols:
+        by_pc: dict[str, dict[str, Any]] = {}
+        kinds_col = detail_tbl.column("kind").to_pylist()
+        munis_col = detail_tbl.column("municipality_code").to_pylist()
+        pref_col = detail_tbl.column("pref_raw").to_pylist()
+        city_col = detail_tbl.column("city_raw").to_pylist()
+        town_col = detail_tbl.column("town_raw").to_pylist()
+        det_col = detail_tbl.column("address_detail_raw").to_pylist()
+        for pc, k, m, pr, ci, tw, dt, gm in zip(
+            postcodes,
+            kinds_col,
+            munis_col,
+            pref_col,
+            city_col,
+            town_col,
+            det_col,
+            geoms,
+            strict=True,
+        ):
+            acc = by_pc.setdefault(
+                pc,
+                {"count": 0, "kinds": set(), "munis": set(), "addrs": set(), "located": 0},
+            )
+            acc["count"] += 1
+            acc["kinds"].add(k)
+            acc["munis"].add(m)
+            acc["addrs"].add((pr, ci, tw, dt))
+            if gm is not None:
+                acc["located"] += 1
+
+        expected_rows = [
+            (
+                pc,
+                acc["count"],
+                sorted(acc["kinds"]),
+                sorted(acc["munis"]),
+                len(acc["addrs"]),
+                acc["located"],
+            )
+            for pc, acc in sorted(by_pc.items())
+        ]
+        actual_rows = list(
+            zip(
+                summary_tbl.column("postcode").to_pylist(),
+                summary_tbl.column("record_count").to_pylist(),
+                summary_tbl.column("kinds").to_pylist(),
+                summary_tbl.column("municipality_codes").to_pylist(),
+                summary_tbl.column("raw_address_count").to_pylist(),
+                summary_tbl.column("located_record_count").to_pylist(),
+                strict=True,
+            )
+        )
+        if actual_rows != expected_rows:
+            errors.append("[Gate F] Per-postcode summary recomputation does not match detail table")
 
     return errors
 

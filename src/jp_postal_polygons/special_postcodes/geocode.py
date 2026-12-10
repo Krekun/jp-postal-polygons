@@ -23,6 +23,7 @@ from jp_postal_polygons.crosswalk import MunicipalityCrosswalk, load_municipalit
 from jp_postal_polygons.normalize import normalize_relaxed, normalize_text
 from jp_postal_polygons.spatial_abr import load_abr_town_points
 from jp_postal_polygons.special_postcodes.schema import validate_point_coords
+from jp_postal_polygons.split_banchi import resolve_mlit_ward_municipality
 
 _CHOME_NUM_RE = re.compile(r"^(.+?)([0-9]+)丁目$")
 _LEADING_BLOCK_RE = re.compile(r"^([0-9]+)(?:[-－−丁目番地号の\s(（]|$)")
@@ -251,6 +252,7 @@ class ReferenceGeocodeIndex:
         downgrade_reason = missing_state or "no_match"
 
         # Priority 1: block (MLIT 20.0a)
+        # Never strip an explicit chome to fall back to a bare-town block with the same number.
         if town_key and detail_key and not skip_block:
             eff_town, blk_num = extract_town_and_block(town_key, detail_key)
             if eff_town and blk_num:
@@ -269,23 +271,6 @@ class ReferenceGeocodeIndex:
                             parent_postcode=parent_pc,
                         )
                     downgrade_reason = "ambiguous"
-                # Also try bare town_key + blk_num if eff_town differed
-                if eff_town != town_key:
-                    cands2 = self.mlit_blocks.get((municipality_code, town_key, blk_num), [])
-                    if cands2:
-                        picked2 = _pick_unique_coord(cands2)
-                        if picked2 is not None:
-                            lon, lat, ref = picked2
-                            return GeocodeResult(
-                                lon=lon,
-                                lat=lat,
-                                location_precision="block",
-                                geocode_method="mlit_20_0a_block",
-                                location_ref=ref,
-                                geocode_reason="matched",
-                                parent_postcode=parent_pc,
-                            )
-                        downgrade_reason = "ambiguous"
 
         # Priority 2: town (MLIT 19.0b -> ABR)
         if town_key:
@@ -434,17 +419,33 @@ def _load_mlit_oaza_into_index(
     raw_dir: Path,
     pref_codes: Sequence[str],
     target_munis: set[str] | None,
+    city_name_to_muni: dict[tuple[str, str], str],
     sources: SourcesConfig,
+    municipality_crosswalk: MunicipalityCrosswalk | None,
     index: ReferenceGeocodeIndex,
 ) -> int:
-    """Load MLIT 19.0b oaza/chome reference points into *index*."""
+    """Load MLIT 19.0b oaza/chome reference points into *index*, applying municipality crosswalk."""
     loaded = 0
     subdir = raw_dir / sources.mlit_oaza_isj_raw_subdir
     ver = sources.mlit_oaza_isj_version
+    old_ward_by_code = (
+        {
+            r.old_municipality: r.old_ward_name
+            for r in municipality_crosswalk.rules
+            if r.old_ward_name
+        }
+        if municipality_crosswalk is not None
+        else {}
+    )
+    ward_to_code_by_pref: dict[str, dict[str, str]] = defaultdict(dict)
+    for (p, cname), mcode in city_name_to_muni.items():
+        ward_to_code_by_pref[p][cname] = mcode
+
     for pref in sorted(set(pref_codes)):
         zip_path = subdir / f"{pref}000-{ver}.zip"
         if not zip_path.is_file():
             continue
+        ward_to_code = ward_to_code_by_pref.get(pref, {})
         with zipfile.ZipFile(zip_path, "r") as zf:
             csv_names = sorted(n for n in zf.namelist() if n.lower().endswith(".csv"))
             for csv_name in csv_names:
@@ -457,6 +458,7 @@ def _load_mlit_oaza_into_index(
                         continue
                     col_idx = {name.strip().strip('"'): i for i, name in enumerate(header)}
                     i_muni = col_idx.get("市区町村コード")
+                    i_city = col_idx.get("市区町村名")
                     i_town = col_idx.get("大字町丁目名")
                     i_lat = col_idx.get("緯度")
                     i_lon = col_idx.get("経度")
@@ -468,11 +470,26 @@ def _load_mlit_oaza_into_index(
                     for row in reader:
                         if len(row) <= max(i_muni, i_town, i_lat, i_lon):
                             continue
-                        muni = row[i_muni].strip().zfill(5)
-                        if target_munis is not None and muni not in target_munis:
-                            continue
+                        raw_muni = row[i_muni].strip().zfill(5)
                         town_name = normalize_text(row[i_town])
                         if not town_name:
+                            continue
+                        muni = raw_muni
+                        if municipality_crosswalk is not None and municipality_crosswalk.rules:
+                            in_target = target_munis is None or raw_muni in target_munis
+                            if not in_target or raw_muni in old_ward_by_code:
+                                ward_hint = old_ward_by_code.get(raw_muni) or (
+                                    row[i_city].strip()
+                                    if (i_city is not None and len(row) > i_city)
+                                    else ""
+                                )
+                                if ward_hint:
+                                    resolved = resolve_mlit_ward_municipality(
+                                        ward_hint, town_name, municipality_crosswalk, ward_to_code
+                                    )
+                                    if resolved:
+                                        muni = resolved
+                        if target_munis is not None and muni not in target_munis:
                             continue
                         try:
                             lat = float(row[i_lat])
@@ -498,16 +515,22 @@ def _load_mlit_blocks_into_index(
     target_munis: set[str] | None,
     city_name_to_muni: dict[tuple[str, str], str],
     sources: SourcesConfig,
+    municipality_crosswalk: MunicipalityCrosswalk | None,
     index: ReferenceGeocodeIndex,
 ) -> int:
-    """Load MLIT 20.0a block-level reference points into *index*."""
+    """Load MLIT 20.0a block-level reference points into *index*, applying municipality crosswalk."""
     loaded = 0
     subdir = raw_dir / sources.mlit_isj_raw_subdir
     ver = sources.mlit_isj_version
+    ward_to_code_by_pref: dict[str, dict[str, str]] = defaultdict(dict)
+    for (p, cname), mcode in city_name_to_muni.items():
+        ward_to_code_by_pref[p][cname] = mcode
+
     for pref in sorted(set(pref_codes)):
         zip_path = subdir / f"{pref}000-{ver}.zip"
         if not zip_path.is_file():
             continue
+        ward_to_code = ward_to_code_by_pref.get(pref, {})
         with zipfile.ZipFile(zip_path, "r") as zf:
             csv_names = sorted(n for n in zf.namelist() if n.lower().endswith(".csv"))
             for csv_name in csv_names:
@@ -533,14 +556,22 @@ def _load_mlit_blocks_into_index(
                         if len(row) <= max_i:
                             continue
                         city_name = row[i_city].strip()
-                        muni = city_name_to_muni.get((pref, city_name))
-                        if not muni:
-                            continue
-                        if target_munis is not None and muni not in target_munis:
-                            continue
                         town_name = normalize_text(row[i_town])
                         blk = unicodedata.normalize("NFKC", row[i_blk].strip())
                         if not town_name or not blk:
+                            continue
+                        muni = city_name_to_muni.get((pref, city_name))
+                        if (
+                            not muni
+                            and municipality_crosswalk is not None
+                            and municipality_crosswalk.rules
+                        ):
+                            muni = resolve_mlit_ward_municipality(
+                                city_name, town_name, municipality_crosswalk, ward_to_code
+                            )
+                        if not muni:
+                            continue
+                        if target_munis is not None and muni not in target_munis:
                             continue
                         try:
                             lat = float(row[i_lat])
@@ -569,7 +600,7 @@ def build_reference_index(
 ) -> ReferenceGeocodeIndex:
     """Build complete JIS-scoped ReferenceGeocodeIndex from core dist + MLIT + optional ABR."""
     cfg = sources or load_sources_config()
-    _ = municipality_crosswalk or load_municipality_crosswalk()
+    cw = municipality_crosswalk or load_municipality_crosswalk()
 
     index = ReferenceGeocodeIndex()
     for k, pcs in general_postcodes_by_town.items():
@@ -577,9 +608,11 @@ def build_reference_index(
 
     _load_core_polygon_points(core_dist_dir, target_munis, index)
     block_count = _load_mlit_blocks_into_index(
-        raw_dir, pref_codes, target_munis, city_name_to_muni, cfg, index
+        raw_dir, pref_codes, target_munis, city_name_to_muni, cfg, cw, index
     )
-    oaza_count = _load_mlit_oaza_into_index(raw_dir, pref_codes, target_munis, cfg, index)
+    oaza_count = _load_mlit_oaza_into_index(
+        raw_dir, pref_codes, target_munis, city_name_to_muni, cfg, cw, index
+    )
 
     abr_count = 0
     if use_abr:

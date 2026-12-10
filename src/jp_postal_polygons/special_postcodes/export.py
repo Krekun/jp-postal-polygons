@@ -121,6 +121,60 @@ def _resolve_jigyosyo_from_manifest(
     return zip_path, sha, (url if isinstance(url, str) else None)
 
 
+def _parse_checksums_file(path: Path) -> dict[str, str]:
+    """Parse a sha256sum file into {rel_path: sha256_lower}."""
+    if not path.is_file():
+        raise FileNotFoundError(f"Core dist checksums.sha256 not found: {path}")
+    entries: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        digest, rel = line.split("  ", 1)
+        entries[rel.strip()] = digest.strip().lower()
+    return entries
+
+
+def _verify_core_dist_file(
+    core_dist_dir: Path,
+    checksums: dict[str, str],
+    rel_name: str,
+) -> str:
+    """Verify a core dist file exists and matches core dist checksums.sha256."""
+    file_path = core_dist_dir / rel_name
+    if not file_path.is_file():
+        raise FileNotFoundError(f"Core dist file not found: {file_path}")
+    expected = checksums.get(rel_name)
+    if not expected:
+        raise ValueError(f"Core dist checksums.sha256 missing entry for {rel_name}")
+    actual = _sha256_file(file_path).lower()
+    if actual != expected:
+        raise ValueError(
+            f"Core dist SHA-256 mismatch for {rel_name}: expected {expected}, got {actual}"
+        )
+    return actual
+
+
+def _verify_postal_zip_against_manifest(postal_zip_path: Path, manifest_path: Path) -> str:
+    """Verify utf_ken_all.zip SHA-256 matches data/manifest.json['postal']['sha256']."""
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"Manifest not found for postal verification: {manifest_path}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    postal_entry = manifest.get("postal") if isinstance(manifest, dict) else None
+    expected = (
+        postal_entry.get("sha256").strip().lower()
+        if isinstance(postal_entry, dict) and isinstance(postal_entry.get("sha256"), str)
+        else ""
+    )
+    if len(expected) != 64:
+        raise ValueError(f"Manifest missing valid 'postal.sha256': {manifest_path}")
+    actual = _sha256_file(postal_zip_path).lower()
+    if actual != expected:
+        raise ValueError(
+            f"SHA-256 mismatch for {postal_zip_path} vs manifest: expected {expected}, got {actual}"
+        )
+    return actual
+
+
 def export_special_postcodes(
     *,
     region_spec: RegionSpec,
@@ -148,20 +202,56 @@ def export_special_postcodes(
             f"Unsupported special source(s): {unknown}. Supported: {list(SUPPORTED_SPECIAL_SOURCES)}"
         )
 
-    # Validate core dist directory and version/region alignment (read-only)
+    # Validate core dist directory, checksums, and strict version/region/postal_version alignment
+    core_checksums = _parse_checksums_file(core_dist_dir / "checksums.sha256")
+    core_meta_sha = _verify_core_dist_file(core_dist_dir, core_checksums, "metadata.json")
+    core_areas_sha = _verify_core_dist_file(
+        core_dist_dir, core_checksums, "japan_postal_areas.parquet"
+    )
+    core_deferred_sha: str | None = None
+    if (core_dist_dir / "deferred_areas.parquet").is_file() or (
+        "deferred_areas.parquet" in core_checksums
+    ):
+        core_deferred_sha = _verify_core_dist_file(
+            core_dist_dir, core_checksums, "deferred_areas.parquet"
+        )
+
     core_meta_path = core_dist_dir / "metadata.json"
-    if not core_meta_path.is_file():
-        raise FileNotFoundError(f"Core dist metadata.json not found: {core_meta_path}")
     core_meta = json.loads(core_meta_path.read_text(encoding="utf-8"))
+    if not isinstance(core_meta, dict):
+        raise ValueError(f"Core dist metadata.json must be a JSON object: {core_meta_path}")
+
     core_ver = core_meta.get("dataset_version")
-    if isinstance(core_ver, str) and core_ver != dataset_version:
+    if not isinstance(core_ver, str) or not core_ver.strip():
+        raise ValueError("Core dist metadata.json missing required 'dataset_version'")
+    if core_ver != dataset_version:
         raise ValueError(
             f"Version mismatch: core dist has dataset_version={core_ver!r}, requested {dataset_version!r}"
         )
-    core_region = core_meta.get("region_id")
-    if isinstance(core_region, str) and core_region != region_spec.region_id:
+
+    quality_gate = core_meta.get("quality_gate")
+    core_region = quality_gate.get("region_id") if isinstance(quality_gate, dict) else None
+    if not isinstance(core_region, str) or not core_region.strip():
+        raise ValueError("Core dist metadata.json missing required 'quality_gate.region_id'")
+    if core_region != region_spec.region_id:
         raise ValueError(
-            f"Region mismatch: core dist has region_id={core_region!r}, requested {region_spec.region_id!r}"
+            f"Region mismatch: core dist has quality_gate.region_id={core_region!r}, "
+            f"requested {region_spec.region_id!r}"
+        )
+
+    core_sources_meta = core_meta.get("sources")
+    core_postal_ver = (
+        core_sources_meta.get("postal_version")
+        if isinstance(core_sources_meta, dict)
+        and isinstance(core_sources_meta.get("postal_version"), str)
+        else core_meta.get("postal_version")
+    )
+    if not isinstance(core_postal_ver, str) or not core_postal_ver.strip():
+        raise ValueError("Core dist metadata.json missing required postal_version")
+    if core_postal_ver.strip() != postal_version.strip():
+        raise ValueError(
+            f"Postal version mismatch: core dist has postal_version={core_postal_ver!r}, "
+            f"requested {postal_version!r}"
         )
 
     resolved_out = out_dir.resolve()
@@ -173,6 +263,7 @@ def export_special_postcodes(
         )
 
     resolved_postal_zip = postal_zip_path or (raw_dir / "utf_ken_all.zip")
+    _verify_postal_zip_against_manifest(resolved_postal_zip, manifest_path)
     target_munis = set(region_spec.municipality_codes) if region_spec.municipality_codes else None
 
     postal_sha, bf_raw_rows, city_name_to_muni, general_postcodes_by_town = (
@@ -193,13 +284,17 @@ def export_special_postcodes(
 
     all_records: list[SpecialPostcodeRecord] = []
     source_audits: dict[str, Any] = {}
+    core_dist_manifest_entry: dict[str, Any] = {
+        "dataset_version": dataset_version,
+        "region_id": region_spec.region_id,
+        "postal_version": postal_version,
+        "japan_postal_areas_sha256": core_areas_sha,
+        "metadata_sha256": core_meta_sha,
+    }
+    if core_deferred_sha is not None:
+        core_dist_manifest_entry["deferred_areas_sha256"] = core_deferred_sha
     manifest_inputs: dict[str, Any] = {
-        "core_dist": {
-            "dataset_version": dataset_version,
-            "region_id": region_spec.region_id,
-            "japan_postal_areas_sha256": _sha256_file(core_dist_dir / "japan_postal_areas.parquet"),
-            "metadata_sha256": _sha256_file(core_meta_path),
-        },
+        "core_dist": core_dist_manifest_entry,
         "utf_ken_all": {
             "version": postal_version,
             "sha256": postal_sha,

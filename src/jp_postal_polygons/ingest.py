@@ -8,9 +8,11 @@ import hashlib
 import io
 import json
 import os
+import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 import zipfile
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -43,6 +45,7 @@ USER_AGENT = "jp-postal-polygons/0.1.0"
 REQUEST_TIMEOUT_SEC = 60
 MAX_RETRIES = 3
 POLITE_DELAY_SEC = 0.2
+_MANIFEST_WRITE_LOCK = threading.Lock()
 
 
 def _sha256_file(path: Path) -> str:
@@ -518,18 +521,33 @@ def fetch_region(
         manifest[abr_pos_key] = {code: merged_abr_pos[code] for code in sorted(merged_abr_pos)}
 
     # Preserve existing optional 'jigyosyo' key on normal fetch; update only when requested
+    jigyosyo_entry: dict[str, str | int] | None = None
     if include_jigyosyo:
-        manifest["jigyosyo"] = _fetch_jigyosyo(force=force, existing_manifest=existing_manifest)
-    elif isinstance(existing_manifest.get("jigyosyo"), dict):
-        manifest["jigyosyo"] = dict(existing_manifest["jigyosyo"])
+        jigyosyo_entry = _fetch_jigyosyo(force=force, existing_manifest=existing_manifest)
 
     MANIFEST_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp_manifest = MANIFEST_PATH.with_suffix(".json.tmp")
-    tmp_manifest.write_text(
-        json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
-    os.replace(tmp_manifest, MANIFEST_PATH)
+    with _MANIFEST_WRITE_LOCK:
+        # Re-read latest manifest under lock to preserve concurrent updates (e.g. jigyosyo)
+        latest = _load_existing_manifest()
+        if jigyosyo_entry is not None:
+            manifest["jigyosyo"] = jigyosyo_entry
+        elif isinstance(latest.get("jigyosyo"), dict):
+            manifest["jigyosyo"] = dict(latest["jigyosyo"])
+        elif isinstance(existing_manifest.get("jigyosyo"), dict):
+            manifest["jigyosyo"] = dict(existing_manifest["jigyosyo"])
+
+        tmp_manifest = MANIFEST_PATH.parent / (
+            f".{MANIFEST_PATH.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+        )
+        try:
+            tmp_manifest.write_text(
+                json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            os.replace(tmp_manifest, MANIFEST_PATH)
+        finally:
+            if tmp_manifest.exists():
+                tmp_manifest.unlink(missing_ok=True)
     return manifest
 
 

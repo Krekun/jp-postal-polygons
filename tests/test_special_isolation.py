@@ -88,19 +88,23 @@ def test_core_modules_never_import_special_postcodes() -> None:
 
 
 def test_cli_only_lazily_imports_special_postcodes() -> None:
-    """cli.py must NOT import special_postcodes at module top level."""
+    """cli.py must import special_postcodes ONLY inside _cmd_export_special (nowhere else)."""
     cli_path = SRC_PKG_DIR / "cli.py"
     tree = ast.parse(cli_path.read_text(encoding="utf-8"), filename=str(cli_path))
+    allowed_fn: ast.FunctionDef | None = None
     for node in tree.body:
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            for mod_name, lineno in _iter_imported_modules(node):
-                assert "special_postcodes" not in mod_name, (
-                    f"cli.py:{lineno} must not import {mod_name} at module top level"
-                )
+        if isinstance(node, ast.FunctionDef) and node.name == "_cmd_export_special":
+            allowed_fn = node
+            continue
+        for mod_name, lineno in _iter_imported_modules(node):
+            assert "special_postcodes" not in mod_name, (
+                f"cli.py:{lineno} must not import {mod_name} outside _cmd_export_special"
+            )
+    assert allowed_fn is not None, "cli.py must define _cmd_export_special"
 
 
 def test_special_postcodes_never_imports_core_build_entrypoints() -> None:
-    """AST boundary: special_postcodes/ must not invoke core build/export entrypoints."""
+    """AST boundary: special_postcodes/ must not import or call core build/export entrypoints."""
     special_dir = SRC_PKG_DIR / "special_postcodes"
     if not special_dir.is_dir():
         return
@@ -112,6 +116,10 @@ def test_special_postcodes_never_imports_core_build_entrypoints() -> None:
                     assert alias.name not in FORBIDDEN_CORE_CALLS_FROM_SPECIAL, (
                         f"{py_file.name}:{node.lineno} must not import {alias.name}"
                     )
+            elif isinstance(node, ast.Attribute):
+                assert node.attr not in FORBIDDEN_CORE_CALLS_FROM_SPECIAL, (
+                    f"{py_file.name}:{node.lineno} must not reference {node.attr}"
+                )
 
 
 def _create_synthetic_core_dist(dist_dir: Path, *, git_commit: str = "aaaa1111") -> None:
