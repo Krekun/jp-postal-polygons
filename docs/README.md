@@ -25,3 +25,4 @@
 |---|---|
 | [`audit/unmapped-audit.md`](audit/unmapped-audit.md) | 全国47都道府県における未紐付け・分割不能郵便番号の全件監査結果と 4分類定義（スキーマ v2） |
 | [`audit/planned-144-verdict.md`](audit/planned-144-verdict.md) | 旧 `planned` 144件の全件精査・採否判定レポート（実行メタデータ・採否根拠・`overrides` 反映結果） |
+| [`audit/special-postcodes-baseline.md`](audit/special-postcodes-baseline.md) | 特殊郵便番号（高層ビル・大口事業所・私書箱）分離契約と主系不変性回帰ゲート A〜F の基準仕様 |

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>地図にできていない郵便番号の一覧 | jp-postal-polygons</title>
-  <meta name="description" content="全国7桁郵便番号のうち地図化できていない郵便番号（今後対応予定・元データの制約・地図の対象外）を検索・CSV出力できる監査ビューア。" />
+  <meta name="description" content="全国7桁郵便番号のうち2Dポリゴン化できていない郵便番号（今後対応予定・元データの制約・2D地図の対象外／別ファイル点データ提供）を検索・CSV出力できる監査ビューア。" />
   <link rel="canonical" href="https://postal-data.kuretan-lab.com/unmapped" />
   <meta property="og:site_name" content="jp-postal-polygons" />
   <meta property="og:title" content="地図にできていない郵便番号の一覧 | jp-postal-polygons" />
@@ -250,7 +250,7 @@
       </div>
       <div class="footer-meta">
         作成・著作権表示: <strong>Kuretan</strong> ｜ コード: <strong>MIT License</strong> ｜ 生成データ: <strong>CC BY 4.0</strong><br/>
-        本データは日本郵便・総務省 e-Stat・国土交通省の公表資料をもとに独自に加工・推計した<strong>非公式データ</strong>です。公式見解や法的境界を示すものではなく、配達可否判定・登記・測量等への使用や、国・府省等・日本郵便が作成したかのような態様での公表はできません。
+        本データは日本郵便・総務省 e-Stat・国土交通省の公表資料をもとに独自に加工・推計した<strong>非公式データ</strong>です。公式見解や法的境界を示すものではなく、配達可否判定・登記・課税・契約等の法的／公式用途への単独利用は非推奨（公式データとの併用を推奨）です。なお、測量法に基づく公共測量への使用や、国・府省等・日本郵便が作成したかのような態様での公表はできません。
       </div>
     </div>
   </footer>
@@ -285,7 +285,7 @@
         planned: "今後対応予定",
         source_limit: "元データの制約",
         kyoto_street: "元データの制約（京都）",
-        building_floor: "地図の対象外",
+        building_floor: "2D地図の対象外（別ファイル点データ提供）",
       };
 
       const catByKey = Object.create(null);
@@ -326,7 +326,7 @@
       // Summary lead, manual snapshot note, footnote, and technical quality check
       const s = data.summary;
       document.getElementById("leadLine").textContent =
-        `全国 ${s.postal_unique_postcodes.toLocaleString()} 件のうち ${s.polygons_generated.toLocaleString()} 件（${s.coverage_pct}%）を地図化済み。高層ビルの階ごと番号・京都の通り名型を除くと ${s.resolvable_coverage_pct}% です。`;
+        `全国 ${s.postal_unique_postcodes.toLocaleString()} 件のうち ${s.polygons_generated.toLocaleString()} 件（${s.coverage_pct}%）を2D地図化済み。高層ビルの階ごと番号（別ファイル special_postcodes.parquet で点データ提供）・京都の通り名型を除くと ${s.resolvable_coverage_pct}% です。`;
 
       document.getElementById("generatedAtText").textContent = `${data.generated_at}（自動集計）`;
 
