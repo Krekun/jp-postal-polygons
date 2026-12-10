@@ -8,17 +8,17 @@ Open, free, and reproducible **estimated 7-digit postal code polygons** and **20
 - **📦 Download Files (GitHub Releases `v2026.12.2`)**: **https://github.com/Krekun/jp-postal-polygons/releases/tag/v2026.12.2**
 - **🤗 Query Directly with DuckDB / Python (Hugging Face)**: **https://huggingface.co/datasets/Krekun/jp-postal-polygons**
 
-> **Disclaimer**: These are **unofficial estimated data** derived from public open datasets. Suitable for trade-area analysis and rough delivery-zone planning, **NOT** for official postal delivery verification, legal registration, taxation, or surveying.
+> **Disclaimer**: These are **unofficial estimated data** derived from public open datasets. Suitable for trade-area analysis and rough delivery-zone planning; standalone reliance for official postal delivery verification, legal registration, or taxation is **not recommended** (use alongside official sources). Statutory public surveying under Japan's Survey Act and misleading government-authorship claims remain prohibited.
 
 ---
 
-## 1. Suitable vs. Prohibited Uses (Commercial Use OK)
+## 1. Suitable Uses & Usage Notes (Commercial Use OK)
 
-| ⭕ Suitable Uses | ❌ Prohibited / Unsuitable Uses |
+| ⭕ Suitable Uses | ⚠️ Not Recommended for Standalone Use (Use Official Data Alongside) |
 |---|---|
 | Trade-area analysis & rough population estimates by postal code | Official postal delivery verification or routing |
 | Heatmaps and area visualizations in BI tools / Web apps | Legal, tax, registration, or electoral boundary proof |
-| Statistical analysis & ML combining postal codes with 2020 Census | Surveying or 1m-precision navigation |
+| Statistical analysis & ML combining postal codes with 2020 Census | 1m-precision navigation (public surveying under the Survey Act is prohibited) |
 
 **📋 Commercial Use: Allowed (CC BY 4.0)** — Minimal attribution for maps/slides/reports (see [docs/SOURCES.md](docs/SOURCES.md) for full redistribution notices):
 ```text
@@ -27,7 +27,7 @@ Source: jp-postal-polygons by Kuretan (CC BY 4.0, https://postal-data.kuretan-la
 
 > **Key Facts About Japanese Postal Codes & This Dataset**
 > - **Private management & monthly updates**: Postal codes are managed by Japan Post for mail delivery (not administrative boundaries) and are updated **monthly** (while the Census is every 5 years).
-> - **No floor-level skyscraper or large-business codes**: Floor-specific skyscraper codes and individual large-business codes are excluded from 2D polygons.
+> - **Skyscraper floors, large-business codes & PO boxes provided as separate point files**: Floor-specific skyscraper codes, individual large-business codes (`JIGYOSYO.CSV`), and PO boxes are excluded from 2D polygons, and are provided separately as point data (`special_postcodes.parquet` / `special_postcodes_{version}.zip` and Hugging Face `special/`).
 > - **Catch-all `0000` codes & exclaves**: Includes broad catch-all codes (`0000`, "areas not listed below") and many exclaves (*tobichi*).
 
 ---

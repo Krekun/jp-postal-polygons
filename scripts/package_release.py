@@ -25,11 +25,13 @@ import shutil
 import sys
 import urllib.parse
 import zipfile
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 DEFAULT_VERSION = "v2026.12.2"
 DEFAULT_MANIFEST = Path("data/manifest.json")
+DEFAULT_SPECIAL_MANIFEST = Path("data/special_manifest.json")
 DEFAULT_POSTAL_ZIP = Path("data/raw/utf_ken_all.zip")
 DEFAULT_VIEWER_DIR = Path("viewer")
 DEFAULT_HF_REPO = "Krekun/jp-postal-polygons"
@@ -49,6 +51,20 @@ DOC_FILES: tuple[str, ...] = (
     "metadata.json",
     "accuracy_report.md",
     "views.sql",
+)
+
+SPECIAL_PARQUET_FILES: tuple[str, ...] = (
+    "special_postcodes.parquet",
+    "special_postcode_summary.parquet",
+)
+
+SPECIAL_DIST_FILES: tuple[str, ...] = (
+    "special_postcodes.parquet",
+    "special_postcode_summary.parquet",
+    "special_views.sql",
+    "metadata.json",
+    "special_manifest.json",
+    "checksums.sha256",
 )
 
 PREF_CODES: tuple[str, ...] = tuple(f"{i:02d}" for i in range(1, 48))
@@ -78,7 +94,7 @@ https://creativecommons.org/licenses/by/4.0/
 ## Disclaimers
 - 本データは公的機関の公表データをもとに独自アルゴリズムで加工・推計した非公式データです。
 - 日本郵便・総務省・国土交通省の公式境界・公式統計ではありません。
-- 郵便配達判定、契約・登記・課税等の法的・公式用途、および公共測量等の測量用途には使用できません。
+- 郵便配達判定、契約・登記・課税等の法的・公式用途への単独利用は非推奨です（公式データとの併用を推奨）。測量法に基づく公共測量等の測量用途には使用できません。
 """
 
 
@@ -179,18 +195,269 @@ def collect_whitelisted_dist_files(dist_dir: Path) -> dict[str, Path]:
     return collected
 
 
-def create_deterministic_stored_zip(entries: list[tuple[str, Path]], out_zip: Path) -> None:
+def collect_whitelisted_special_files(special_dist_dir: Path) -> dict[str, Path]:
+    """Collect explicitly whitelisted special-postcodes files from *special_dist_dir*."""
+    if not special_dist_dir.is_dir():
+        raise FileNotFoundError(f"Special distribution directory not found: {special_dist_dir}")
+    collected: dict[str, Path] = {}
+    missing: list[str] = []
+    for rel in SPECIAL_DIST_FILES:
+        candidate = special_dist_dir / rel
+        if candidate.is_file():
+            collected[rel] = candidate
+        else:
+            missing.append(rel)
+    if missing:
+        raise FileNotFoundError(
+            f"Missing whitelisted special distribution files in {special_dist_dir}: {', '.join(missing)}"
+        )
+    return collected
+
+
+def build_special_views_hf_sql(views_sql_text: str, hf_repo: str, version: str) -> str:
+    """Rewrite local Parquet references in ``special_views.sql`` to version-pinned ``hf://`` URLs."""
+    validate_repo_slug(hf_repo, label="hf_repo")
+    validate_version(version)
+    normalized = views_sql_text.replace("\r\n", "\n")
+    lines = normalized.split("\n")
+    if lines and lines[0].strip().startswith("-- DuckDB analytical views"):
+        lines = lines[1:]
+    body = "\n".join(lines).lstrip("\n")
+    pattern = re.compile(r"read_parquet\(\s*'([^']+\.parquet)'\s*\)")
+    rewritten = pattern.sub(
+        lambda match: f"read_parquet('hf://datasets/{hf_repo}@{version}/special/{match.group(1)}')",
+        body,
+    )
+    header = (
+        "-- DuckDB analytical views for Hugging Face Datasets (jp-postal-polygons special postcodes)\n"
+        "-- Prerequisite: LOAD spatial; LOAD httpfs;\n\n"
+    )
+    return header + rewritten
+
+
+def _write_dir_checksums(target_dir: Path, checksums_name: str = "checksums.sha256") -> Path:
+    checksums_path = target_dir / checksums_name
+    files = sorted(
+        (p for p in target_dir.rglob("*") if p.is_file() and p.name != checksums_name),
+        key=lambda p: p.relative_to(target_dir).as_posix(),
+    )
+    lines = [f"{sha256_file(p)}  {p.relative_to(target_dir).as_posix()}\n" for p in files]
+    checksums_path.write_text("".join(lines), encoding="utf-8", newline="\n")
+    return checksums_path
+
+
+def _project_core_manifest_bytes(manifest_path: Path) -> bytes:
+    """Return manifest bytes excluding optional 'jigyosyo' key, preserving original line endings."""
+    raw_bytes = manifest_path.read_bytes()
+    loaded = json.loads(raw_bytes.decode("utf-8"))
+    if not isinstance(loaded, dict) or "jigyosyo" not in loaded:
+        return raw_bytes
+    projected = {k: v for k, v in loaded.items() if k != "jigyosyo"}
+    text = json.dumps(projected, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+    if b"\r\n" in raw_bytes:
+        text = text.replace("\n", "\r\n")
+    return text.encode("utf-8")
+
+
+def _is_valid_sha256_hex(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(ch in "0123456789abcdef" for ch in value)
+    )
+
+
+def _verify_special_bundle(
+    *,
+    special_dist_dir: Path,
+    version: str,
+    core_metadata: dict[str, Any],
+    dist_files: dict[str, Path],
+    postal_zip: Path,
+    manifest_path: Path,
+    special_manifest_path: Path,
+    jigyosyo_zip: Path | None,
+    postal_ver: str,
+) -> tuple[dict[str, Path], dict[str, Any], dict[str, Any], list[tuple[str, Path | bytes]]]:
+    """Strictly validate special dist version, region, core hashes, checksums, and jigyosyo ZIP."""
+    special_files = collect_whitelisted_special_files(special_dist_dir)
+
+    # 1. Verify internal special checksums.sha256: reject duplicates, missing, or extra entries
+    cs_lines = special_files["checksums.sha256"].read_text(encoding="utf-8").splitlines()
+    cs_map: dict[str, str] = {}
+    for line_no, line in enumerate(cs_lines, start=1):
+        if not line.strip():
+            continue
+        if "  " not in line:
+            raise ValueError(f"Malformed line {line_no} in special checksums.sha256")
+        digest, rel = line.split("  ", 1)
+        rel_clean = rel.strip()
+        if rel_clean in cs_map:
+            raise ValueError(f"Duplicate path in special checksums.sha256: {rel_clean}")
+        cs_map[rel_clean] = digest.strip().lower()
+
+    required_payloads = tuple(f for f in SPECIAL_DIST_FILES if f != "checksums.sha256")
+    if set(cs_map.keys()) != set(required_payloads):
+        missing_cs = sorted(set(required_payloads) - set(cs_map.keys()))
+        extra_cs = sorted(set(cs_map.keys()) - set(required_payloads))
+        raise ValueError(
+            f"Special checksums.sha256 file set mismatch: missing={missing_cs}, extra={extra_cs}"
+        )
+    for rel in required_payloads:
+        expected = cs_map[rel]
+        if not _is_valid_sha256_hex(expected):
+            raise ValueError(f"Invalid SHA-256 hex in special checksums.sha256 for {rel}")
+        actual = sha256_file(special_files[rel]).lower()
+        if actual != expected:
+            raise ValueError(
+                f"Special checksum mismatch for {rel}: expected {expected}, got {actual}"
+            )
+
+    special_metadata = json.loads(special_files["metadata.json"].read_text(encoding="utf-8"))
+    special_manifest = json.loads(
+        special_files["special_manifest.json"].read_text(encoding="utf-8")
+    )
+    if not isinstance(special_metadata, dict) or not isinstance(special_manifest, dict):
+        raise ValueError("Special metadata.json and special_manifest.json must be JSON objects")
+
+    # 2. Cross-validate core metadata, special metadata, and special manifest versions & regions
+    core_ver = core_metadata.get("dataset_version")
+    if core_ver != version:
+        raise ValueError(
+            f"Core dist dataset_version mismatch: expected {version!r}, got {core_ver!r}"
+        )
+    sp_ver = special_metadata.get("dataset_version")
+    if sp_ver != version:
+        raise ValueError(
+            f"Special dist dataset_version mismatch: expected {version!r}, got {sp_ver!r}"
+        )
+    sp_manifest_ver = special_manifest.get("dataset_version")
+    if sp_manifest_ver != version:
+        raise ValueError(
+            f"Special manifest dataset_version mismatch: expected {version!r}, got {sp_manifest_ver!r}"
+        )
+
+    core_qg = _as_dict(core_metadata.get("quality_gate"))
+    core_region = core_qg.get("region_id")
+    if not isinstance(core_region, str) or not core_region.strip():
+        raise ValueError(
+            "Core dist metadata.json missing required 'quality_gate.region_id' for --include-special"
+        )
+    sp_region = special_metadata.get("region_id")
+    if not isinstance(sp_region, str) or sp_region != core_region:
+        raise ValueError(
+            f"Special dist region_id mismatch: core has {core_region!r}, special has {sp_region!r}"
+        )
+
+    # 3. Verify core dist (areas, deferred, metadata) and utf_ken_all hashes in special_manifest.json
+    sp_inputs = _as_dict(special_manifest.get("inputs"))
+    core_in = _as_dict(sp_inputs.get("core_dist"))
+    if core_in.get("dataset_version") != version:
+        raise ValueError(
+            "Special manifest inputs.core_dist.dataset_version mismatch: "
+            f"expected {version!r}, got {core_in.get('dataset_version')!r}"
+        )
+    if core_in.get("region_id") != core_region:
+        raise ValueError(
+            "Special manifest inputs.core_dist.region_id mismatch: "
+            f"expected {core_region!r}, got {core_in.get('region_id')!r}"
+        )
+
+    for manifest_key, dist_rel in (
+        ("japan_postal_areas_sha256", "japan_postal_areas.parquet"),
+        ("deferred_areas_sha256", "deferred_areas.parquet"),
+        ("metadata_sha256", "metadata.json"),
+    ):
+        expected_sha = str(core_in.get(manifest_key, "")).strip().lower()
+        if not _is_valid_sha256_hex(expected_sha):
+            raise ValueError(f"Special manifest missing valid inputs.core_dist.{manifest_key}")
+        actual_sha = sha256_file(dist_files[dist_rel]).lower()
+        if actual_sha != expected_sha:
+            raise ValueError(
+                f"Special manifest core {dist_rel} SHA-256 mismatch: "
+                f"expected {expected_sha}, got {actual_sha}"
+            )
+
+    postal_in = _as_dict(sp_inputs.get("utf_ken_all"))
+    expected_postal_sha = str(postal_in.get("sha256", "")).strip().lower()
+    if not _is_valid_sha256_hex(expected_postal_sha):
+        raise ValueError("Special manifest missing valid inputs.utf_ken_all.sha256")
+    actual_postal_sha = sha256_file(postal_zip).lower()
+    if actual_postal_sha != expected_postal_sha:
+        raise ValueError(
+            "Special manifest utf_ken_all.zip SHA-256 mismatch: "
+            f"expected {expected_postal_sha}, got {actual_postal_sha}"
+        )
+
+    # 4. Build special ZIP entries and strictly reconcile sources vs inputs.jigyosyo
+    special_zip_entries: list[tuple[str, Path | bytes]] = [
+        (name, special_files[name]) for name in SPECIAL_DIST_FILES
+    ]
+    sp_sources = special_metadata.get("sources")
+    if not isinstance(sp_sources, list) or not sp_sources:
+        raise ValueError("Special metadata.json missing non-empty 'sources' list")
+    has_jigyosyo_source = "jigyosyo" in sp_sources
+    jigyosyo_info = _as_dict(sp_inputs.get("jigyosyo"))
+
+    if has_jigyosyo_source and not jigyosyo_info:
+        raise ValueError(
+            "Special metadata includes 'jigyosyo' in sources, but special_manifest.json "
+            "is missing required inputs.jigyosyo section"
+        )
+    if not has_jigyosyo_source and jigyosyo_info:
+        raise ValueError(
+            "Special manifest contains inputs.jigyosyo, but 'jigyosyo' is not in special metadata sources"
+        )
+
+    if has_jigyosyo_source:
+        expected_j_sha = str(jigyosyo_info.get("sha256", "")).strip().lower()
+        if not _is_valid_sha256_hex(expected_j_sha):
+            raise ValueError(
+                f"Special manifest inputs.jigyosyo.sha256 must be a valid 64-char hex digest, got {expected_j_sha!r}"
+            )
+        j_filename = str(jigyosyo_info.get("filename") or f"jigyosyo_{postal_ver}.zip")
+        resolved_j_zip = jigyosyo_zip
+        if resolved_j_zip is None:
+            for cand_manifest in (special_manifest_path, manifest_path):
+                if not cand_manifest.is_file():
+                    continue
+                manifest_obj = json.loads(cand_manifest.read_text(encoding="utf-8"))
+                j_entry = _as_dict(manifest_obj.get("jigyosyo"))
+                j_rel = j_entry.get("relative_path") or j_entry.get("path")
+                if isinstance(j_rel, str) and j_rel.strip():
+                    resolved_j_zip = Path(j_rel)
+                    break
+        if resolved_j_zip is None or not resolved_j_zip.is_file():
+            raise FileNotFoundError(
+                "Special manifest includes jigyosyo, but jigyosyo.zip was not found; "
+                "pass --jigyosyo-zip or run 'jp-postal fetch --include-jigyosyo'"
+            )
+        actual_j_sha = sha256_file(resolved_j_zip).lower()
+        if actual_j_sha != expected_j_sha:
+            raise ValueError(
+                f"SHA-256 mismatch for {resolved_j_zip}: "
+                f"expected {expected_j_sha}, got {actual_j_sha}"
+            )
+        special_zip_entries.append((j_filename, resolved_j_zip))
+
+    return special_files, special_metadata, special_manifest, special_zip_entries
+
+
+def create_deterministic_stored_zip(
+    entries: Sequence[tuple[str, Path | bytes]], out_zip: Path
+) -> None:
     """Write a deterministic ``ZIP_STORED`` archive with sorted POSIX paths."""
     out_zip.parent.mkdir(parents=True, exist_ok=True)
     sorted_entries = sorted(entries, key=lambda item: item[0])
     with zipfile.ZipFile(out_zip, mode="w", compression=zipfile.ZIP_STORED) as zf:
-        for arcname, src_path in sorted_entries:
+        for arcname, src in sorted_entries:
             posix_name = arcname.replace("\\", "/")
             info = zipfile.ZipInfo(filename=posix_name, date_time=ZIP_FIXED_DATE_TIME)
             info.compress_type = zipfile.ZIP_STORED
             info.create_system = 3
             info.external_attr = (0o100644 & 0xFFFF) << 16
-            zf.writestr(info, src_path.read_bytes(), compress_type=zipfile.ZIP_STORED)
+            payload = src if isinstance(src, bytes) else src.read_bytes()
+            zf.writestr(info, payload, compress_type=zipfile.ZIP_STORED)
 
 
 def write_release_checksums(github_dir: Path) -> Path:
@@ -361,6 +628,7 @@ def build_hf_readme(
     hf_repo: str,
     github_repo: str,
     site_url: str,
+    special_metadata: dict[str, Any] | None = None,
 ) -> str:
     """Build the Japanese-first Hugging Face Dataset Card ``README.md``."""
     validate_version(version)
@@ -387,6 +655,17 @@ def build_hf_readme(
                 f"    path: {parquet_name}",
             ]
         )
+    if special_metadata is not None:
+        for parquet_name in SPECIAL_PARQUET_FILES:
+            cfg_name = parquet_name.removesuffix(".parquet")
+            configs_lines.extend(
+                [
+                    f"- config_name: {cfg_name}",
+                    "  data_files:",
+                    "  - split: train",
+                    f"    path: special/{parquet_name}",
+                ]
+            )
 
     frontmatter = "\n".join(
         [
@@ -447,10 +726,10 @@ LIMIT 20;
 
 > 同じ郵便番号が複数の市区町村にまたがる場合（例：`6180000`）は複数行になります。`postal_code` だけで JOIN すると行が増える場合があるためご注意ください。
 
-## 3. できること・できないこと＆出典表記
+## 3. できること・利用上の注意＆出典表記
 
 - **⭕ 向いている用途**: 商圏分析・出店候補地の人口目安、BI可視化、郵便番号×人口の統計・機械学習
-- **❌ 使えない用途**: 郵便物の配達可否判定、登記・課税・測量などの法的／公式用途
+- **⚠️ 単独利用が非推奨な用途**: 郵便物の配達可否判定、登記・課税・契約などの法的／公式用途（公式データとの併用を推奨。なお測量法に基づく公共測量には使用できません）
 
 **商用・業務利用：可能（CC BY 4.0）** — 掲載時は以下をそのまま記載してください：
 ```text
@@ -499,9 +778,29 @@ LIMIT 20;
   - デジタル庁「アドレス・ベース・レジストリ（町字マスター・町字位置参照データ）」および自治体公式資料にもとづく個別対応表
 - **免責事項（必須）**:
   - 本データセットは公的機関の公表データをもとに独自アルゴリズムで加工・推計した**非公式データ**です。日本郵便株式会社・総務省・国土交通省の公式境界・公式統計ではありません。
-  - 郵便配達判定、契約・登記・課税等の法的・公式用途、および測量法に基づく公共測量等の測量用途には使用できません。
+  - 郵便配達判定、契約・登記・課税等の法的・公式用途への単独利用は非推奨です（公式データとの併用を推奨）。なお、測量法に基づく公共測量等の測量用途には使用できません。
   - 国・府省等または日本郵便株式会社が作成したかのような態様で公表することは禁止されています。
   - 地図上の空白域には未解決・対象外の住所が含まれ、人口ゼロを意味しません。自治体総数との比較には未配分分（`postal_code IS NULL`）も含めてください。
+"""
+    if special_metadata is not None:
+        sp_counts = _as_dict(special_metadata.get("counts"))
+        sp_detail = int(sp_counts.get("detail_records", 0))
+        sp_summary = int(sp_counts.get("summary_postcodes", 0))
+        sp_located = int(sp_counts.get("located_records", 0))
+        sp_prec = _as_dict(sp_counts.get("by_precision"))
+        prec_summary = " / ".join(f"{k}: {int(v):,}" for k, v in sorted(sp_prec.items()))
+        body += f"""
+## 6. 特殊郵便番号（高層ビル階層別・大口事業所・私書箱）点データ（`special/`）
+
+2D 町域ポリゴン（`japan_postal_areas.parquet`）には含まれない高層ビル階層別・大口事業所個別番号・私書箱の郵便番号を、既存 6 テーブルから分離した点データ（GeoParquet 1.1.0, OGC:CRS84）として `special/` 配下に収録しています。人口・世帯数・面積按分列は持たせず、主系の人口保存則や面積統計へ一切影響しません。
+
+| ファイル | 説明 |
+|---|---|
+| `special/special_postcodes.parquet` | 原票明細（{sp_detail:,} 行・座標付与 {sp_located:,} 行）。精度内訳: {prec_summary or "-"} |
+| `special/special_postcode_summary.parquet` | 郵便番号検索用サマリ（{sp_summary:,} 番号） |
+| `special/special_views_hf.sql` | DuckDB `hf://` 用ビュー定義（`v_special_postcodes` / `v_special_postcode_summary`） |
+
+> 座標はいずれも街区・町字・親郵便番号面・自治体面の代表点であり、所在地の測量実測座標ではありません。
 """
     return frontmatter + "\n" + body.lstrip("\n")
 
@@ -713,6 +1012,8 @@ def build_release_notes(
     hf_repo: str,
     github_repo: str,
     site_url: str,
+    special_metadata: dict[str, Any] | None = None,
+    special_manifest: dict[str, Any] | None = None,
 ) -> str:
     """Build Japanese-first ``RELEASE_NOTES_{version}.md`` from *metadata*."""
     validate_version(version)
@@ -722,7 +1023,32 @@ def build_release_notes(
     site_root = validate_site_url(site_url)
     m = _extract_metrics_summary(metadata, accuracy_report_text)
 
-    return f"""# jp-postal-polygons {version}
+    special_section = ""
+    if special_metadata is not None:
+        sp_counts = _as_dict(special_metadata.get("counts"))
+        sp_detail = int(sp_counts.get("detail_records", 0))
+        sp_summary = int(sp_counts.get("summary_postcodes", 0))
+        sp_located = int(sp_counts.get("located_records", 0))
+        sp_prec = _as_dict(sp_counts.get("by_precision"))
+        prec_str = " / ".join(f"`{k}`: {int(v):,}" for k, v in sorted(sp_prec.items()))
+        sp_inputs = _as_dict(_as_dict(special_manifest).get("inputs"))
+        jigyosyo_info = _as_dict(sp_inputs.get("jigyosyo"))
+        jigyosyo_note = ""
+        if jigyosyo_info:
+            j_fname = str(jigyosyo_info.get("filename", f"jigyosyo_{postal_ver}.zip"))
+            j_ver = str(jigyosyo_info.get("version", postal_ver))
+            jigyosyo_note = f"\n- 同梱原本: `{j_fname}`（日本郵便 大口事業所個別番号データ `{j_ver}`、公式が自由再配布可を明記）"
+        special_section = f"""
+## 特殊郵便番号（高層ビル階層別・大口事業所・私書箱）点データ（第6アセット）
+
+- **ダウンロード**: [`special_postcodes_{version}.zip`](https://github.com/{github_repo}/releases/download/{version}/special_postcodes_{version}.zip)（Hugging Face: `special/`）
+- **収録件数**: 明細 **{sp_detail:,} 行** / サマリ **{sp_summary:,} 番号**（座標付与: {sp_located:,} 行）
+- **位置精度内訳**: {prec_str or "-"}{jigyosyo_note}
+- **検証手順**: `unzip special_postcodes_{version}.zip -d special && (cd special && sha256sum -c checksums.sha256)`
+"""
+
+    return (
+        f"""# jp-postal-polygons {version}
 
 日本全国 7 桁郵便番号推定ポリゴンおよび国勢調査小地域面積按分人口・世帯数データセット（`{version}`）の公開リリースです（**CC BY 4.0 / Kuretan**）。
 
@@ -737,10 +1063,10 @@ def build_release_notes(
 - **🌐 ブラウザで今すぐ地図を見る**: {site_root}/ （[全国47都道府県地図]({site_root}/release) / [未解決一覧]({site_root}/unmapped)）
 - **🤗 Hugging Face Datasets（`hf://` 直接クエリ用）**: https://huggingface.co/datasets/{hf_repo}
 
-## できること・できないこと＆出典表記
+## できること・利用上の注意＆出典表記
 
 - **⭕ 向いている用途**: 商圏分析・出店候補地の人口目安、BI可視化、郵便番号×人口の統計・機械学習
-- **❌ 使えない用途**: 郵便物の配達可否判定、登記・課税・測量などの法的／公式用途
+- **⚠️ 単独利用が非推奨な用途**: 郵便物の配達可否判定、登記・課税・契約などの法的／公式用途（公式データとの併用を推奨。なお測量法に基づく公共測量には使用できません）
 - **📋 出典記載（商用利用可・CC BY 4.0）**:
   `出典：jp-postal-polygons（Kuretan, CC BY 4.0, {site_root}/｜非公式・推定データ）`
 
@@ -809,10 +1135,12 @@ sha256sum -c dist_checksums.sha256
   - 日本郵便の月次更新後も `{version}` を厳密再現する場合は、同梱の `utf_ken_all_{postal_ver}.zip` を `data/raw/utf_ken_all.zip` へ配置し（`manifest_{version}.json` の SHA-256 と一致確認後）、`--force` を付けずに `jp-postal fetch --region all_japan --include-oaza` を実行したうえで、`git diff --exit-code data/manifest.json` で他のソース定義が変更されていないことを確認してください。
 - **免責事項**:
   - 本データセットは公的機関の公表データをもとに独自アルゴリズムで加工・推計した**非公式データ**であり、日本郵便株式会社・総務省・国土交通省の公式境界・公式統計ではありません。
-  - 郵便配達判定、契約・登記・課税等の法的・公式用途、および測量法に基づく公共測量等の測量用途には使用できません。
+  - 郵便配達判定、契約・登記・課税等の法的・公式用途への単独利用は非推奨です（公式データとの併用を推奨）。なお、測量法に基づく公共測量等の測量用途には使用できません。
   - 国・府省等または日本郵便株式会社が作成したかのような態様で公表することは禁止されています。
   - 地図上の空白域には未解決・対象外の住所が含まれ、人口ゼロを意味しません。自治体総数との比較には未配分分（`postal_code IS NULL`）も含めてください。
 """
+        + special_section
+    )
 
 
 def _rewrite_license_data_links(license_text: str, github_repo: str, version: str) -> str:
@@ -852,6 +1180,10 @@ def package_release(
     github_repo: str = DEFAULT_GITHUB_REPO,
     site_url: str = DEFAULT_SITE_URL,
     license_data_path: Path | None = None,
+    include_special: bool = False,
+    special_dist_dir: Path | None = None,
+    special_manifest_path: Path = DEFAULT_SPECIAL_MANIFEST,
+    jigyosyo_zip: Path | None = None,
 ) -> dict[str, Path]:
     """Stage GitHub, Hugging Face, Cloudflare site, and release notes outputs."""
     validate_version(version)
@@ -888,6 +1220,34 @@ def package_release(
     views_sql_text = dist_files["views.sql"].read_text(encoding="utf-8")
     postal_ver = _extract_postal_version(metadata)
 
+    # Validate special dist BEFORE deleting/mutating any existing staging directories
+    special_metadata: dict[str, Any] | None = None
+    special_manifest: dict[str, Any] | None = None
+    special_files: dict[str, Path] | None = None
+    special_zip_entries: list[tuple[str, Path | bytes]] = []
+    if include_special:
+        resolved_special = (
+            special_dist_dir
+            if special_dist_dir is not None
+            else Path("dist") / "special-postcodes" / version
+        )
+        (
+            special_files,
+            special_metadata,
+            special_manifest,
+            special_zip_entries,
+        ) = _verify_special_bundle(
+            special_dist_dir=resolved_special,
+            version=version,
+            core_metadata=metadata,
+            dist_files=dist_files,
+            postal_zip=postal_zip,
+            manifest_path=manifest_path,
+            special_manifest_path=special_manifest_path,
+            jigyosyo_zip=jigyosyo_zip,
+            postal_ver=postal_ver,
+        )
+
     github_dir = resolved_out / "github"
     hf_dir = resolved_out / "huggingface"
     site_dir = resolved_out / "site"
@@ -906,7 +1266,7 @@ def package_release(
     ]
     create_deterministic_stored_zip(geojson_entries, github_dir / f"geojson_{version}.zip")
 
-    extras_entries: list[tuple[str, Path]] = [
+    extras_entries: list[tuple[str, Path | bytes]] = [
         *(
             (name, dist_files[name])
             for name in (
@@ -917,7 +1277,7 @@ def package_release(
                 *DOC_FILES,
             )
         ),
-        (f"manifest_{version}.json", manifest_path),
+        (f"manifest_{version}.json", _project_core_manifest_bytes(manifest_path)),
         (f"utf_ken_all_{postal_ver}.zip", postal_zip),
         ("dist_checksums.sha256", dist_files["checksums.sha256"]),
         *(
@@ -929,11 +1289,37 @@ def package_release(
         ),
     ]
     create_deterministic_stored_zip(extras_entries, github_dir / f"extras_{version}.zip")
+
+    if include_special:
+        create_deterministic_stored_zip(
+            special_zip_entries,
+            github_dir / f"special_postcodes_{version}.zip",
+        )
+
     write_release_checksums(github_dir)
 
     # b) huggingface/
     for name in (*PARQUET_FILES, *DOC_FILES):
         shutil.copy2(dist_files[name], hf_dir / name)
+
+    if include_special and special_files is not None:
+        hf_special_dir = hf_dir / "special"
+        hf_special_dir.mkdir(parents=True, exist_ok=True)
+        for name in (
+            "special_postcodes.parquet",
+            "special_postcode_summary.parquet",
+            "special_views.sql",
+            "metadata.json",
+            "special_manifest.json",
+        ):
+            shutil.copy2(special_files[name], hf_special_dir / name)
+        special_views_text = special_files["special_views.sql"].read_text(encoding="utf-8")
+        (hf_special_dir / "special_views_hf.sql").write_text(
+            build_special_views_hf_sql(special_views_text, hf_repo=hf_repo, version=version),
+            encoding="utf-8",
+            newline="\n",
+        )
+        _write_dir_checksums(hf_special_dir)
 
     license_data_text = _rewrite_license_data_links(
         _read_license_data(license_data_path),
@@ -954,6 +1340,7 @@ def package_release(
             hf_repo=hf_repo,
             github_repo=github_repo,
             site_url=site_root,
+            special_metadata=special_metadata,
         ),
         encoding="utf-8",
         newline="\n",
@@ -1010,6 +1397,8 @@ def package_release(
             hf_repo=hf_repo,
             github_repo=github_repo,
             site_url=site_root,
+            special_metadata=special_metadata,
+            special_manifest=special_manifest,
         ),
         encoding="utf-8",
         newline="\n",
@@ -1078,6 +1467,23 @@ def _build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_SITE_URL,
         help=f"Public web viewer URL (default: {DEFAULT_SITE_URL}).",
     )
+    parser.add_argument(
+        "--include-special",
+        action="store_true",
+        help="Include 6th GitHub asset special_postcodes_{version}.zip and HF special/ configs.",
+    )
+    parser.add_argument(
+        "--special-dist-dir",
+        type=Path,
+        default=None,
+        help="Input special-postcodes build directory (default: dist/special-postcodes/{version}).",
+    )
+    parser.add_argument(
+        "--jigyosyo-zip",
+        type=Path,
+        default=None,
+        help="Optional explicit path to jigyosyo.zip when bundling Phase 2 special archive.",
+    )
     return parser
 
 
@@ -1095,6 +1501,9 @@ def main(argv: list[str] | None = None) -> int:
         hf_repo=args.hf_repo,
         github_repo=args.github_repo,
         site_url=args.site_url,
+        include_special=args.include_special,
+        special_dist_dir=args.special_dist_dir,
+        jigyosyo_zip=args.jigyosyo_zip,
     )
     print(f"Staged release outputs under {outputs['out_dir']}:")
     for label, path in outputs.items():

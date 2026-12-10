@@ -33,6 +33,16 @@ REQUIRED_HF_FILES: tuple[str, ...] = (
     "README.md",
 )
 
+OPTIONAL_SPECIAL_HF_FILES: tuple[str, ...] = (
+    "special/special_postcodes.parquet",
+    "special/special_postcode_summary.parquet",
+    "special/special_views.sql",
+    "special/special_views_hf.sql",
+    "special/metadata.json",
+    "special/special_manifest.json",
+    "special/checksums.sha256",
+)
+
 
 @dataclass(frozen=True)
 class ValidationSummary:
@@ -255,9 +265,16 @@ def validate_staging_dir(staging_dir: Path) -> ValidationSummary:
     all_files = sorted(p for p in staging_dir.rglob("*") if p.is_file())
     actual_rel_files = {p.relative_to(staging_dir).as_posix() for p in all_files}
     expected_rel_files = set(REQUIRED_HF_FILES)
+    if any(rel.startswith("special/") for rel in actual_rel_files):
+        expected_rel_files |= set(OPTIONAL_SPECIAL_HF_FILES)
     if actual_rel_files != expected_rel_files:
         extra = sorted(actual_rel_files - expected_rel_files)
-        raise ValueError(f"Unexpected extra files in {staging_dir}: {', '.join(extra)}")
+        missing_special = sorted(expected_rel_files - actual_rel_files)
+        if extra:
+            raise ValueError(f"Unexpected extra files in {staging_dir}: {', '.join(extra)}")
+        raise FileNotFoundError(
+            f"Missing required special files in {staging_dir}: {', '.join(missing_special)}"
+        )
     total_bytes = sum(p.stat().st_size for p in all_files)
 
     return ValidationSummary(

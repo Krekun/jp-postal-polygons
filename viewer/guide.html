@@ -148,17 +148,17 @@
         <a class="btn btn-lg btn-ghost" href="unmapped.html">🔍 地図化できていない場所</a>
       </div>
       <p class="hero-meta-note" style="margin-top:14px;margin-bottom:0 !important;">
-        ※ 非公式の推定データです。商圏や配送エリアの概算向けであり、個別住所の配達可否・正式な境界の確認には使えません。
+        ※ 非公式の推定データです。商圏や配送エリアの概算向けであり、個別住所の配達可否・正式な境界の確認への単独利用は非推奨です（公式データとの併用を推奨）。
       </p>
     </div>
   </section>
 
   <main class="container">
-    <!-- 1. 使える用途・使えない用途 & コピペ用出典表記 -->
+    <!-- 1. 推奨用途・利用上の注意 & コピペ用出典表記 -->
     <section class="section-card">
-      <span class="section-num">1 / 使える用途・出典の書き方</span>
-      <h2>できること・できないこと（商用・業務利用OK）</h2>
-      <p class="lead">公的オープンデータをもとに独自ルールで推計した <strong>非公式データ</strong> です。商用・業務利用も可能ですが、用途の線引きをご確認ください。</p>
+      <span class="section-num">1 / 推奨用途・出典の書き方</span>
+      <h2>できること・利用上の注意（商用・業務利用OK）</h2>
+      <p class="lead">公的オープンデータをもとに独自ルールで推計した <strong>非公式データ</strong> です。商用・業務利用も可能ですが、用途の目安と法令・原典規約上の注意点をご確認ください。</p>
       <div class="use-grid">
         <div class="use-ok">
           <h3>⭕ 向いている使い方</h3>
@@ -169,11 +169,11 @@
           </ul>
         </div>
         <div class="use-ng">
-          <h3>❌ 使ってはいけない用途</h3>
+          <h3>⚠️ 単独利用が非推奨な用途</h3>
           <ul>
-            <li>郵便物が届くかどうかの判定・物流の公式ルート判定</li>
-            <li>登記・測量・課税・契約・行政手続きなどの法的／公式用途</li>
-            <li>高層ビルの階別専用番号など、1m単位の厳密な位置特定</li>
+            <li>郵便物が届くかどうかの判定・物流の公式ルート判定（公式データとの併用を推奨）</li>
+            <li>登記・課税・契約・行政手続きなどの法的／公式用途（測量法に基づく公共測量には使用できません）</li>
+            <li>高層ビルの階別専用番号・大口事業所など1m単位の厳密な位置特定（2Dポリゴン外のため別ファイル点データ <code>special_postcodes.parquet</code> を提供）</li>
           </ul>
         </div>
       </div>
@@ -189,7 +189,7 @@
         <strong>郵便番号を扱う上での常識＆本データの前提：</strong>
         <ul style="margin:6px 0 0;padding-left:18px;">
           <li><strong>民間管理・毎月更新：</strong> 郵便番号は行政境界ではなく民間（日本郵便）が配達用に管理しており、毎月更新されます（国勢調査は5年ごと）。</li>
-          <li><strong>マンション階別・大口事業所は含まれません：</strong> 高層ビルのフロア別専用番号や大口事業所個別番号は2Dポリゴンに含まれません。</li>
+          <li><strong>高層ビル階別・大口事業所・私書箱は別ファイル（点データ）で提供：</strong> 高層ビルのフロア別専用番号や大口事業所個別番号・私書箱は 2D ポリゴンには含まれませんが、別ファイル（<code>special_postcodes.parquet</code> / <code>special_postcodes_v2026.12.2.zip</code>・Hugging Face <code>special/</code>）で点データとして提供しています。</li>
           <li><strong>「0000」などの予備番号と飛び地：</strong> 町名一覧にない場所用の幅広い予備番号（末尾 <code>0000</code> 等）や、飛び地が多く含まれます。</li>
         </ul>
       </div>
@@ -251,7 +251,7 @@
         <strong>郵便番号を扱う上での常識＆本データの前提：</strong>
         <ul style="margin:6px 0 0;padding-left:18px;">
           <li><strong>民間管理・毎月更新：</strong> 郵便番号は行政境界ではなく民間（日本郵便）が配達用に管理しており、毎月更新されます（国勢調査は5年ごと）。</li>
-          <li><strong>マンション階別・大口事業所は含まれません：</strong> 高層ビルのフロア別専用番号や大口事業所個別番号は2Dポリゴンに含まれません。</li>
+          <li><strong>高層ビル階別・大口事業所・私書箱は別ファイル（点データ）で提供：</strong> 高層ビルのフロア別専用番号や大口事業所個別番号・私書箱は 2D ポリゴンには含まれませんが、別ファイル（<code>special_postcodes.parquet</code> / <code>special_postcodes_v2026.12.2.zip</code>・Hugging Face <code>special/</code>）で点データとして提供しています。</li>
           <li><strong>「0000」などの予備番号と飛び地：</strong> 町名一覧にない場所用の幅広い予備番号（末尾 <code>0000</code> 等）や、飛び地が多く含まれます。</li>
         </ul>
       </div>
@@ -290,6 +290,12 @@ WHERE pref_code = '23' LIMIT 10;</pre>
         </div>
       </div>
 
+      <p style="font-size:13px;color:var(--text-muted);margin:14px 0 0;">
+        📍 <strong>高層ビル階層別・大口事業所個別番号・私書箱（点データ）</strong>は、2D ポリゴンから分離した別ファイルとして提供しています（特殊データ同梱リリース時）：
+        GitHub Releases <a href="https://github.com/Krekun/jp-postal-polygons/releases" target="_blank" rel="noopener noreferrer"><code>special_postcodes_&lt;version&gt;.zip</code></a>（<code>special_postcodes.parquet</code>・<code>special_postcode_summary.parquet</code>・事業所収録時は原本 <code>jigyosyo_*.zip</code> 同梱）／
+        <a href="https://huggingface.co/datasets/Krekun/jp-postal-polygons" target="_blank" rel="noopener noreferrer">Hugging Face Datasets（<code>special/</code>）</a>
+      </p>
+
       <h3 class="sub-title">その他のリンク・画面</h3>
       <div class="screen-grid">
         <a class="screen-card" href="release.html">
@@ -304,8 +310,8 @@ WHERE pref_code = '23' LIMIT 10;</pre>
           <h3>📦 GitHub Releases (v2026.12.2)</h3>
           <p>全ファイル・チェックサム・Crosswalk テーブルの一覧を見る。</p>
         </a>
-        <a class="screen-card" href="https://qiita.com/" target="_blank" rel="noopener noreferrer">
-          <h3>📝 技術解説・開発の裏話（Qiita / Zenn）</h3>
+        <a class="screen-card" href="https://qiita.com/Kuretan_vr/items/76acaf4a6fb2480c051a" target="_blank" rel="noopener noreferrer">
+          <h3>📝 技術解説・開発の裏話（Qiita）</h3>
           <p>住所の名寄せの難しさ、利用ルール一覧、AI活用と証拠保全の仕組みを詳しく解説。</p>
         </a>
       </div>
@@ -313,7 +319,7 @@ WHERE pref_code = '23' LIMIT 10;</pre>
         <strong>郵便番号を扱う上での常識＆本データの前提：</strong>
         <ul style="margin:6px 0 0;padding-left:18px;">
           <li><strong>民間管理・毎月更新：</strong> 郵便番号は行政境界ではなく民間（日本郵便）が配達用に管理しており、毎月更新されます（国勢調査は5年ごと）。</li>
-          <li><strong>マンション階別・大口事業所は含まれません：</strong> 高層ビルのフロア別専用番号や大口事業所個別番号は2Dポリゴンに含まれません。</li>
+          <li><strong>高層ビル階別・大口事業所・私書箱は別ファイル（点データ）で提供：</strong> 高層ビルのフロア別専用番号や大口事業所個別番号・私書箱は 2D ポリゴンには含まれませんが、別ファイル（<code>special_postcodes.parquet</code> / <code>special_postcodes_v2026.12.2.zip</code>・Hugging Face <code>special/</code>）で点データとして提供しています。</li>
           <li><strong>「0000」などの予備番号と飛び地：</strong> 町名一覧にない場所用の幅広い予備番号（末尾 <code>0000</code> 等）や、飛び地が多く含まれます。</li>
         </ul>
       </div>
@@ -330,7 +336,7 @@ WHERE pref_code = '23' LIMIT 10;</pre>
       </div>
       <div class="footer-meta">
         作成・著作権表示: <strong>Kuretan</strong> ｜ コード: <strong>MIT License</strong> ｜ 生成データ: <strong>CC BY 4.0</strong><br/>
-        本データは日本郵便・総務省 e-Stat・国土交通省の公表資料をもとに独自に加工・推計した<strong>非公式データ</strong>です。公式見解や法的境界を示すものではなく、配達可否判定・登記・測量等への使用や、国・府省等・日本郵便が作成したかのような態様での公表はできません。
+        本データは日本郵便・総務省 e-Stat・国土交通省の公表資料をもとに独自に加工・推計した<strong>非公式データ</strong>です。公式見解や法的境界を示すものではなく、配達可否判定・登記・課税・契約等の法的／公式用途への単独利用は非推奨（公式データとの併用を推奨）です。なお、測量法に基づく公共測量への使用や、国・府省等・日本郵便が作成したかのような態様での公表はできません。
       </div>
     </div>
   </footer>

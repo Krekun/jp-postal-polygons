@@ -101,6 +101,7 @@ def _create_release_fixture(
             for i in range(1, 48)
         ],
         "quality_gate": {
+            "region_id": "all_japan",
             "passed": True,
             "zero_primary_area_municipalities": ["03485", "19442"],
             "checks": {
@@ -806,3 +807,379 @@ def test_ux_ordering_in_release_notes_and_hf_readme(tmp_path: Path) -> None:
         "hf://datasets/Krekun/jp-postal-polygons@v2026.12/japan_postal_areas.parquet" in hf_readme
     )
     assert hf_readme.index("hf://datasets/") < hf_readme.index("<details>")
+
+
+def test_package_release_include_special_gate_e_and_hf_special(tmp_path: Path) -> None:
+    """Gate E + Must-fix #3/#4: OFF vs ON byte invariance (LF & CRLF) and strict special validation."""
+    fx = _create_release_fixture(tmp_path)
+
+    # Create synthetic jigyosyo.zip and special dist directory with real core/postal hashes
+    jigyosyo_zip = tmp_path / "data" / "raw" / "special" / "jigyosyo" / "jigyosyo.zip"
+    jigyosyo_zip.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(jigyosyo_zip, "w") as zf:
+        zf.writestr("JIGYOSYO.CSV", b"13101,test\r\n")
+    j_sha = _sha256_bytes(jigyosyo_zip.read_bytes())
+
+    special_dir = tmp_path / "dist" / "special-postcodes" / "v2026.12"
+    special_dir.mkdir(parents=True)
+    (special_dir / "special_postcodes.parquet").write_bytes(b"PAR1-special-detail")
+    (special_dir / "special_postcode_summary.parquet").write_bytes(b"PAR1-special-summary")
+    (special_dir / "special_views.sql").write_text(
+        "-- DuckDB analytical views for jp-postal-polygons special postcodes Parquet files\n\n"
+        "CREATE OR REPLACE VIEW v_special_postcodes AS\n"
+        "SELECT * FROM read_parquet('special_postcodes.parquet');\n\n"
+        "CREATE OR REPLACE VIEW v_special_postcode_summary AS\n"
+        "SELECT * FROM read_parquet('special_postcode_summary.parquet');\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    (special_dir / "metadata.json").write_text(
+        json.dumps(
+            {
+                "dataset_version": "v2026.12",
+                "region_id": "all_japan",
+                "sources": ["building-floor", "jigyosyo"],
+                "counts": {
+                    "detail_records": 25845,
+                    "summary_postcodes": 25621,
+                    "located_records": 25845,
+                    "by_precision": {"block": 15000, "town": 10000, "postal_area": 845},
+                },
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    (special_dir / "special_manifest.json").write_text(
+        json.dumps(
+            {
+                "dataset_version": "v2026.12",
+                "inputs": {
+                    "core_dist": {
+                        "dataset_version": "v2026.12",
+                        "region_id": "all_japan",
+                        "japan_postal_areas_sha256": _sha256_bytes(
+                            (fx["dist_dir"] / "japan_postal_areas.parquet").read_bytes()
+                        ),
+                        "metadata_sha256": _sha256_bytes(
+                            (fx["dist_dir"] / "metadata.json").read_bytes()
+                        ),
+                        "deferred_areas_sha256": _sha256_bytes(
+                            (fx["dist_dir"] / "deferred_areas.parquet").read_bytes()
+                        ),
+                    },
+                    "utf_ken_all": {
+                        "version": "2026.12",
+                        "sha256": _sha256_bytes(fx["postal_zip"].read_bytes()),
+                    },
+                    "jigyosyo": {
+                        "version": "2026.12",
+                        "sha256": j_sha,
+                        "filename": "jigyosyo_2026.12.zip",
+                    },
+                },
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    def _rewrite_sp_checksums(sp_root: Path) -> None:
+        sp_lines = [
+            f"{_sha256_bytes((sp_root / f).read_bytes())}  {f}\n"
+            for f in sorted(
+                (
+                    "special_postcodes.parquet",
+                    "special_postcode_summary.parquet",
+                    "special_views.sql",
+                    "metadata.json",
+                    "special_manifest.json",
+                )
+            )
+        ]
+        (sp_root / "checksums.sha256").write_text("".join(sp_lines), encoding="utf-8", newline="\n")
+
+    _rewrite_sp_checksums(special_dir)
+
+    out_off = tmp_path / "staging_off" / "v2026.12"
+    out_on = tmp_path / "staging_on" / "v2026.12"
+
+    package_release.package_release(
+        version="v2026.12",
+        dist_dir=fx["dist_dir"],
+        manifest_path=fx["manifest"],
+        postal_zip=fx["postal_zip"],
+        viewer_dir=fx["viewer_dir"],
+        out_dir=out_off,
+        license_data_path=fx["license_data"],
+        include_special=False,
+    )
+    res_on = package_release.package_release(
+        version="v2026.12",
+        dist_dir=fx["dist_dir"],
+        manifest_path=fx["manifest"],
+        postal_zip=fx["postal_zip"],
+        viewer_dir=fx["viewer_dir"],
+        out_dir=out_on,
+        license_data_path=fx["license_data"],
+        include_special=True,
+        special_dist_dir=special_dir,
+        jigyosyo_zip=jigyosyo_zip,
+    )
+
+    verifier = _load_script_module("verify_core_invariance", "scripts/verify_core_invariance.py")
+    assert verifier.verify_packaging_compatibility(out_off, out_on, "v2026.12") == []
+
+    # Verify 6th GitHub asset contains jigyosyo_2026.12.zip and exact byte match on restore
+    sp_zip = res_on["github_dir"] / "special_postcodes_v2026.12.zip"
+    assert sp_zip.is_file()
+    with zipfile.ZipFile(sp_zip) as zf:
+        names = set(zf.namelist())
+        assert "jigyosyo_2026.12.zip" in names
+        assert "special_postcodes.parquet" in names
+        assert "special_postcode_summary.parquet" in names
+        assert _sha256_bytes(zf.read("jigyosyo_2026.12.zip")) == j_sha
+
+    # Verify HF special/ staging validates cleanly with publish_hf.validate_staging_dir
+    hf_on = res_on["huggingface_dir"]
+    summary = publish_hf.validate_staging_dir(hf_on)
+    assert "special_postcodes" in summary.config_names
+    assert "special_postcode_summary" in summary.config_names
+    assert "special/special_postcodes.parquet" in summary.data_file_paths
+    assert (hf_on / "special" / "special_views_hf.sql").is_file()
+    hf_sp_sql = (hf_on / "special" / "special_views_hf.sql").read_text(encoding="utf-8")
+    assert (
+        "hf://datasets/Krekun/jp-postal-polygons@v2026.12/special/special_postcodes.parquet"
+        in hf_sp_sql
+    )
+    assert not (hf_on / "special" / "jigyosyo_2026.12.zip").exists()
+    checked_hf_sp = _verify_sha256_manifest(
+        hf_on / "special", hf_on / "special" / "checksums.sha256"
+    )
+    assert "jigyosyo_2026.12.zip" not in checked_hf_sp
+
+    # Must-fix #2: non-standard compact manifest.json (no trailing newline) & CRLF stay byte-identical
+    # because jigyosyo is stored in separate data/special_manifest.json, never mutating manifest.json.
+    base_manifest_obj = json.loads(fx["manifest"].read_text(encoding="utf-8"))
+    special_manifest_file = tmp_path / "data" / "special_manifest.json"
+    for fmt_label, raw_manifest_bytes in (
+        ("compact_no_nl", json.dumps(base_manifest_obj, separators=(",", ":")).encode("utf-8")),
+        (
+            "crlf",
+            (json.dumps(base_manifest_obj, indent=2, sort_keys=True) + "\n")
+            .replace("\n", "\r\n")
+            .encode("utf-8"),
+        ),
+    ):
+        fx["manifest"].write_bytes(raw_manifest_bytes)
+        out_before = tmp_path / f"st_{fmt_label}_before"
+        package_release.package_release(
+            version="v2026.12",
+            dist_dir=fx["dist_dir"],
+            manifest_path=fx["manifest"],
+            postal_zip=fx["postal_zip"],
+            viewer_dir=fx["viewer_dir"],
+            out_dir=out_before,
+            license_data_path=fx["license_data"],
+            include_special=False,
+        )
+        special_manifest_file.write_text(
+            json.dumps(
+                {"jigyosyo": {"relative_path": str(jigyosyo_zip), "sha256": j_sha}},
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        out_after_off = tmp_path / f"st_{fmt_label}_after_off"
+        out_after_on = tmp_path / f"st_{fmt_label}_after_on"
+        package_release.package_release(
+            version="v2026.12",
+            dist_dir=fx["dist_dir"],
+            manifest_path=fx["manifest"],
+            postal_zip=fx["postal_zip"],
+            viewer_dir=fx["viewer_dir"],
+            out_dir=out_after_off,
+            license_data_path=fx["license_data"],
+            include_special=False,
+            special_manifest_path=special_manifest_file,
+        )
+        package_release.package_release(
+            version="v2026.12",
+            dist_dir=fx["dist_dir"],
+            manifest_path=fx["manifest"],
+            postal_zip=fx["postal_zip"],
+            viewer_dir=fx["viewer_dir"],
+            out_dir=out_after_on,
+            license_data_path=fx["license_data"],
+            include_special=True,
+            special_dist_dir=special_dir,
+            special_manifest_path=special_manifest_file,
+            jigyosyo_zip=jigyosyo_zip,
+        )
+        sha_before = _sha256_bytes((out_before / "github" / "extras_v2026.12.zip").read_bytes())
+        sha_off = _sha256_bytes((out_after_off / "github" / "extras_v2026.12.zip").read_bytes())
+        sha_on = _sha256_bytes((out_after_on / "github" / "extras_v2026.12.zip").read_bytes())
+        assert sha_before == sha_off == sha_on, f"extras ZIP differed under {fmt_label}"
+
+    # Must-fix #4: corrupted special file fails BEFORE deleting existing staging directory
+    sentinel = out_on / "github" / "sentinel_preserved.txt"
+    sentinel.write_text("keep", encoding="utf-8")
+    (special_dir / "special_postcodes.parquet").write_bytes(b"CORRUPTED")
+    with pytest.raises(ValueError, match="Special checksum mismatch"):
+        package_release.package_release(
+            version="v2026.12",
+            dist_dir=fx["dist_dir"],
+            manifest_path=fx["manifest"],
+            postal_zip=fx["postal_zip"],
+            viewer_dir=fx["viewer_dir"],
+            out_dir=out_on,
+            license_data_path=fx["license_data"],
+            include_special=True,
+            special_dist_dir=special_dir,
+            jigyosyo_zip=jigyosyo_zip,
+        )
+    assert sentinel.is_file(), (
+        "Existing staging directory must not be wiped when special validation fails"
+    )
+    (special_dir / "special_postcodes.parquet").write_bytes(b"PAR1-special-detail")
+
+    # Should-fix #5: duplicate, missing, and extra entries in special checksums.sha256 rejected
+    orig_cs = (special_dir / "checksums.sha256").read_text(encoding="utf-8")
+    cs_lines = orig_cs.splitlines()
+    for bad_cs, match_err in (
+        (orig_cs + cs_lines[0] + "\n", "Duplicate path"),
+        ("\n".join(cs_lines[:-1]) + "\n", "file set mismatch"),
+        (orig_cs + f"{'a' * 64}  stray_file.txt\n", "file set mismatch"),
+    ):
+        (special_dir / "checksums.sha256").write_text(bad_cs, encoding="utf-8", newline="\n")
+        with pytest.raises(ValueError, match=match_err):
+            package_release.package_release(
+                version="v2026.12",
+                dist_dir=fx["dist_dir"],
+                manifest_path=fx["manifest"],
+                postal_zip=fx["postal_zip"],
+                viewer_dir=fx["viewer_dir"],
+                out_dir=out_on,
+                license_data_path=fx["license_data"],
+                include_special=True,
+                special_dist_dir=special_dir,
+                jigyosyo_zip=jigyosyo_zip,
+            )
+    (special_dir / "checksums.sha256").write_text(orig_cs, encoding="utf-8", newline="\n")
+
+    # Must-fix #3: version mismatch, region mismatch, and missing core region_id fail BEFORE wiping staging
+    orig_sp_meta = (special_dir / "metadata.json").read_text(encoding="utf-8")
+    wrong_region_meta = json.loads(orig_sp_meta)
+    wrong_region_meta["region_id"] = "tokyo23"
+    (special_dir / "metadata.json").write_text(
+        json.dumps(wrong_region_meta, indent=2) + "\n", encoding="utf-8", newline="\n"
+    )
+    _rewrite_sp_checksums(special_dir)
+    with pytest.raises(ValueError, match="region_id mismatch"):
+        package_release.package_release(
+            version="v2026.12",
+            dist_dir=fx["dist_dir"],
+            manifest_path=fx["manifest"],
+            postal_zip=fx["postal_zip"],
+            viewer_dir=fx["viewer_dir"],
+            out_dir=out_on,
+            license_data_path=fx["license_data"],
+            include_special=True,
+            special_dist_dir=special_dir,
+            jigyosyo_zip=jigyosyo_zip,
+        )
+    assert sentinel.is_file()
+    (special_dir / "metadata.json").write_text(orig_sp_meta, encoding="utf-8", newline="\n")
+    _rewrite_sp_checksums(special_dir)
+
+    orig_core_meta = (fx["dist_dir"] / "metadata.json").read_text(encoding="utf-8")
+    no_reg_core = json.loads(orig_core_meta)
+    del no_reg_core["quality_gate"]["region_id"]
+    (fx["dist_dir"] / "metadata.json").write_text(
+        json.dumps(no_reg_core, indent=2) + "\n", encoding="utf-8", newline="\n"
+    )
+    with pytest.raises(ValueError, match="missing required 'quality_gate.region_id'"):
+        package_release.package_release(
+            version="v2026.12",
+            dist_dir=fx["dist_dir"],
+            manifest_path=fx["manifest"],
+            postal_zip=fx["postal_zip"],
+            viewer_dir=fx["viewer_dir"],
+            out_dir=out_on,
+            license_data_path=fx["license_data"],
+            include_special=True,
+            special_dist_dir=special_dir,
+            jigyosyo_zip=jigyosyo_zip,
+        )
+    assert sentinel.is_file()
+    (fx["dist_dir"] / "metadata.json").write_text(orig_core_meta, encoding="utf-8", newline="\n")
+
+    # Must-fix #1: missing deferred_areas_sha256 in special_manifest.json is rejected
+    orig_sp_manifest = (special_dir / "special_manifest.json").read_text(encoding="utf-8")
+    no_def_manifest = json.loads(orig_sp_manifest)
+    del no_def_manifest["inputs"]["core_dist"]["deferred_areas_sha256"]
+    (special_dir / "special_manifest.json").write_text(
+        json.dumps(no_def_manifest, indent=2) + "\n", encoding="utf-8", newline="\n"
+    )
+    _rewrite_sp_checksums(special_dir)
+    with pytest.raises(ValueError, match="deferred_areas_sha256"):
+        package_release.package_release(
+            version="v2026.12",
+            dist_dir=fx["dist_dir"],
+            manifest_path=fx["manifest"],
+            postal_zip=fx["postal_zip"],
+            viewer_dir=fx["viewer_dir"],
+            out_dir=out_on,
+            license_data_path=fx["license_data"],
+            include_special=True,
+            special_dist_dir=special_dir,
+            jigyosyo_zip=jigyosyo_zip,
+        )
+
+    # Must-fix #4: sources includes 'jigyosyo' but inputs.jigyosyo is missing -> rejected
+    no_j_manifest = json.loads(orig_sp_manifest)
+    del no_j_manifest["inputs"]["jigyosyo"]
+    (special_dir / "special_manifest.json").write_text(
+        json.dumps(no_j_manifest, indent=2) + "\n", encoding="utf-8", newline="\n"
+    )
+    _rewrite_sp_checksums(special_dir)
+    with pytest.raises(ValueError, match="missing required inputs.jigyosyo"):
+        package_release.package_release(
+            version="v2026.12",
+            dist_dir=fx["dist_dir"],
+            manifest_path=fx["manifest"],
+            postal_zip=fx["postal_zip"],
+            viewer_dir=fx["viewer_dir"],
+            out_dir=out_on,
+            license_data_path=fx["license_data"],
+            include_special=True,
+            special_dist_dir=special_dir,
+            jigyosyo_zip=jigyosyo_zip,
+        )
+    assert sentinel.is_file()
+
+    # Must-fix #4: empty jigyosyo sha256 in special_manifest.json is rejected
+    bad_sp_manifest = json.loads(orig_sp_manifest)
+    bad_sp_manifest["inputs"]["jigyosyo"]["sha256"] = ""
+    (special_dir / "special_manifest.json").write_text(
+        json.dumps(bad_sp_manifest, indent=2) + "\n", encoding="utf-8", newline="\n"
+    )
+    _rewrite_sp_checksums(special_dir)
+    with pytest.raises(ValueError, match="valid 64-char hex digest"):
+        package_release.package_release(
+            version="v2026.12",
+            dist_dir=fx["dist_dir"],
+            manifest_path=fx["manifest"],
+            postal_zip=fx["postal_zip"],
+            viewer_dir=fx["viewer_dir"],
+            out_dir=out_on,
+            license_data_path=fx["license_data"],
+            include_special=True,
+            special_dist_dir=special_dir,
+            jigyosyo_zip=jigyosyo_zip,
+        )
