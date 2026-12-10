@@ -16,7 +16,7 @@
 
 | ドキュメント | 内容 |
 |---|---|
-| [`special-rules-catalog.md`](special-rules-catalog.md) | 全国展開および京都市・全国高インパクト対応で導入した特殊処理・例外ルール（正規化・照合 M-1〜M-18・空間分割 S-1〜S-13・人口按分・監査分類）の理由・自治体実例・実装箇所カタログ |
+| [`special-rules-catalog.md`](special-rules-catalog.md) | 全国展開および京都市・全国高インパクト対応・Issue #13（A1/A4）で導入した特殊処理・例外ルール（正規化 N-1〜N-13・照合 M-1〜M-19・空間分割 S-1〜S-14・人口按分 P-1〜P-5・監査分類 A-1〜A-5）の理由・自治体実例・実装箇所カタログ |
 | [`config/itaiji_dic_README.md`](../config/itaiji_dic_README.md) | 異体字・旧字体辞書 `itaiji_dic.json`（729字）の出典と正規化ポリシー |
 
 ## 3. 監査・未解決データ
@@ -24,4 +24,4 @@
 | ドキュメント | 内容 |
 |---|---|
 | [`audit/unmapped-audit.md`](audit/unmapped-audit.md) | 全国47都道府県における未紐付け・分割不能郵便番号の全件監査結果と 4分類定義（スキーマ v2） |
-| [`audit/planned-144-verdict.md`](audit/planned-144-verdict.md) | 旧 `planned` 144件の全件精査・採否判定レポート（実行メタデータ・採否根拠・`overrides` 反映結果） |
+| [`audit/planned-144-verdict.md`](audit/planned-144-verdict.md) | 旧 `planned` 144件の全件精査・採否判定レポート（実行メタデータ・採否根拠・`overrides` 反映結果・既却下17行の根拠台帳 [`config/audit/rejected.csv`](../config/audit/rejected.csv) 対応） |

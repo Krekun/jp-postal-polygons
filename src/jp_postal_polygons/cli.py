@@ -13,7 +13,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from shapely.geometry import shape
+from shapely import STRtree
+from shapely.geometry import Point, shape
 from shapely.geometry.base import BaseGeometry
 
 from jp_postal_polygons import ingest
@@ -44,6 +45,8 @@ from jp_postal_polygons.geometry import (
     load_estat_ward_shapes,
 )
 from jp_postal_polygons.match import (
+    HIRAKAWA_N1_KOAZA_PARENTS,
+    HIRAKAWA_N1_TARGET_MUNIS,
     CrosswalkRecord,
     EstatFeatureMeta,
     PostalStatusRecord,
@@ -56,11 +59,16 @@ from jp_postal_polygons.match import (
     write_crosswalk_csv,
     write_postal_status_csv,
 )
+from jp_postal_polygons.normalize import ParsedPostalRow
 from jp_postal_polygons.population import build_census_allocation
 from jp_postal_polygons.report import generate_reports
 from jp_postal_polygons.spatial_abr import resolve_kyoto_touri_with_abr
-from jp_postal_polygons.spatial_oaza import resolve_oaza_koaza_spatial
-from jp_postal_polygons.split_banchi import SplitPiece, run_split_banchi
+from jp_postal_polygons.spatial_oaza import (
+    _load_mlit_20a_koaza_points,
+    _resolve_muni_oaza_points,
+    resolve_oaza_koaza_spatial,
+)
+from jp_postal_polygons.split_banchi import SplitPiece, _load_mlit_oaza_points, run_split_banchi
 
 
 def _parse_municipalities_arg(raw_values: list[str] | None) -> list[str] | None:
@@ -160,6 +168,94 @@ def _load_region_estat_features(
     return estat_features, geometries
 
 
+def _compute_hirakawa_n1_mlit_postcodes(
+    estat_features: Sequence[EstatFeatureMeta],
+    geometries: dict[tuple[str, int], BaseGeometry],
+    postal_rows: Sequence[ParsedPostalRow],
+    wards: dict[str, str],
+    sources: SourcesConfig,
+    muni_crosswalk: MunicipalityCrosswalk,
+    raw_dir: Path,
+) -> dict[tuple[str, int], set[str]] | None:
+    """Resolve MLIT 19.0b/20.0a postcodes inside candidate parent polygons for Hirakawa N:1 guard."""
+    target_munis = {
+        feat.municipality
+        for feat in estat_features
+        if feat.municipality in HIRAKAWA_N1_TARGET_MUNIS
+    }
+    if not target_munis:
+        return None
+
+    target_parent_names_by_muni: dict[str, set[str]] = defaultdict(set)
+    for m_code, _pc in HIRAKAWA_N1_KOAZA_PARENTS:
+        if m_code in target_munis:
+            target_parent_names_by_muni[m_code].add(HIRAKAWA_N1_KOAZA_PARENTS[(m_code, _pc)])
+
+    candidate_feats = [
+        feat
+        for feat in estat_features
+        if feat.municipality in target_munis
+        and feat.s_name_norm.removeprefix("大字").removeprefix("字")
+        in target_parent_names_by_muni[feat.municipality]
+    ]
+    if not candidate_feats:
+        return {}
+
+    pref_codes = sorted({m[:2] for m in target_munis})
+    pts_19b_by_muni: dict[str, list[Any]] = defaultdict(list)
+    pts_20a_by_muni: dict[str, list[Any]] = defaultdict(list)
+    for pref in pref_codes:
+        oaza_zip = (
+            raw_dir
+            / sources.mlit_oaza_isj_raw_subdir
+            / f"{pref}000-{sources.mlit_oaza_isj_version}.zip"
+        )
+        if oaza_zip.is_file():
+            for m_code, lst in _load_mlit_oaza_points(
+                oaza_zip, target_munis, wards, muni_crosswalk
+            ).items():
+                pts_19b_by_muni[m_code].extend(lst)
+        isj_zip = (
+            raw_dir / sources.mlit_isj_raw_subdir / f"{pref}000-{sources.mlit_isj_version}.zip"
+        )
+        if isj_zip.is_file():
+            for m_code, lst in _load_mlit_20a_koaza_points(
+                isj_zip, target_munis, wards, muni_crosswalk
+            ).items():
+                pts_20a_by_muni[m_code].extend(lst)
+
+    rows_by_muni: dict[str, list[ParsedPostalRow]] = defaultdict(list)
+    for pr in postal_rows:
+        if pr.municipality in target_munis:
+            rows_by_muni[pr.municipality].append(pr)
+
+    trees_by_muni: dict[str, tuple[STRtree, list[str]]] = {}
+    for m_code in target_munis:
+        resolved = _resolve_muni_oaza_points(
+            pts_19b_by_muni.get(m_code, []),
+            rows_by_muni.get(m_code, []),
+            pts_20a_by_muni.get(m_code, []),
+        )
+        if resolved:
+            geom_pts = [Point(pt.lon, pt.lat) for pt, _ in resolved]
+            pt_pcs = [pc for _, pc in resolved]
+            trees_by_muni[m_code] = (STRtree(geom_pts), pt_pcs)
+
+    contained_by_feat: dict[tuple[str, int], set[str]] = {}
+    for feat in candidate_feats:
+        m_code = feat.municipality
+        geom = geometries.get((m_code, feat.source_row))
+        if geom is None or geom.is_empty or m_code not in trees_by_muni:
+            contained_by_feat[(m_code, feat.source_row)] = set()
+            continue
+        tree, pt_pcs = trees_by_muni[m_code]
+        pcs: set[str] = set()
+        for pt_idx in tree.query(geom, predicate="contains"):
+            pcs.add(pt_pcs[int(pt_idx)])
+        contained_by_feat[(m_code, feat.source_row)] = pcs
+    return contained_by_feat
+
+
 def _run_region_pipeline(
     region_spec: RegionSpec,
     out_dir: Path,
@@ -182,7 +278,22 @@ def _run_region_pipeline(
     overrides = load_overrides(override_paths)
     overrides_hash = _compute_overrides_hash(override_paths)
 
-    crosswalk, postal_status = run_matching(estat_features, postal_rows, overrides, wards=wards)
+    feature_mlit_postcodes = _compute_hirakawa_n1_mlit_postcodes(
+        estat_features=estat_features,
+        geometries=geometries,
+        postal_rows=postal_rows,
+        wards=wards,
+        sources=sources,
+        muni_crosswalk=muni_crosswalk,
+        raw_dir=RAW_DIR,
+    )
+    crosswalk, postal_status = run_matching(
+        estat_features,
+        postal_rows,
+        overrides,
+        wards=wards,
+        feature_mlit_postcodes=feature_mlit_postcodes,
+    )
     crosswalk, postal_status, spatial_pieces, spatial_metrics = resolve_oaza_koaza_spatial(
         crosswalk=crosswalk,
         postal_status=postal_status,

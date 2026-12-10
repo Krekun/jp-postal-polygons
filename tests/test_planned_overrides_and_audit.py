@@ -15,9 +15,20 @@ from typing import Any
 
 import pytest
 
-from jp_postal_polygons.config import OVERRIDES_DIR, ROOT_DIR, override_paths_for_prefs
+from jp_postal_polygons.config import (
+    AUDIT_REJECTED_PATH,
+    OVERRIDES_DIR,
+    ROOT_DIR,
+    override_paths_for_prefs,
+)
 from jp_postal_polygons.match import EstatFeatureMeta, load_overrides, run_matching
 from jp_postal_polygons.normalize import normalize_text, parse_postal_row
+from jp_postal_polygons.unmapped_audit import (
+    AUDIT_REJECTED_COLUMNS,
+    apply_audit_rejected_override,
+    find_unused_audit_rejected_keys,
+    load_audit_rejected,
+)
 
 DENIED_SOURCE_DOMAINS = (
     "google.com",
@@ -525,3 +536,117 @@ def test_override_sources_manifest_and_web_archives() -> None:
             )
 
     assert manifest.get("status_counts") == actual_counts
+
+
+def test_audit_rejected_csv_schema_and_validation(tmp_path: Path) -> None:
+    assert AUDIT_REJECTED_PATH.is_file(), f"Missing {AUDIT_REJECTED_PATH}"
+    entries = load_audit_rejected(AUDIT_REJECTED_PATH)
+    assert len(entries) == 17
+    munis = {e.municipality for e in entries.values()}
+    assert munis == {"01206", "01428", "01648", "03366", "15210", "23215", "42212", "44204"}
+
+    # Preserve leading zeros on both municipality and postcode, and forbid legacy viewer tokens
+    for entry in entries.values():
+        assert len(entry.municipality) == 5 and entry.municipality.isdigit()
+        assert len(entry.postcode) == 7 and entry.postcode.isdigit()
+        assert entry.target_category == "source_limit"
+        assert entry.target_reason in ("single_parent", "no_counterpart")
+        assert entry.verdict_ref.startswith("docs/audit/planned-144-verdict.md#idx=")
+        assert entry.estat_year == "2020"
+        assert entry.mlit_isj_version == "20.0a"
+        assert entry.mlit_oaza_isj_version == "19.0b"
+        for forbidden in (r"\b[ABC][1-5]\b", r"区分[ABC]", r"汎用ルール"):
+            assert re.search(forbidden, entry.hint) is None
+
+    # Leading-zero preservation spot-check
+    assert ("01206", "0850224", "阿寒町雄別横山") in entries
+    assert ("03366", "0295512", "川尻４０地割、川尻４１地割") in entries
+
+    # Duplicate key must raise ValueError
+    dup_csv = tmp_path / "dup_rejected.csv"
+    dup_csv.write_text(
+        ",".join(AUDIT_REJECTED_COLUMNS)
+        + "\n"
+        + "01206,0850224,阿寒町雄別横山,source_limit,no_counterpart,テスト,ref#0,2020,20.0a,19.0b,\n"
+        + "01206,0850224,阿寒町雄別横山,source_limit,no_counterpart,テスト,ref#0,2020,20.0a,19.0b,\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="duplicate rejected key"):
+        load_audit_rejected(dup_csv)
+
+    # Invalid target_category must raise ValueError
+    bad_cat_csv = tmp_path / "bad_cat.csv"
+    bad_cat_csv.write_text(
+        ",".join(AUDIT_REJECTED_COLUMNS)
+        + "\n"
+        + "01206,0850224,阿寒町雄別横山,planned,no_counterpart,テスト,ref#0,2020,20.0a,19.0b,\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="target_category"):
+        load_audit_rejected(bad_cat_csv)
+
+
+def test_audit_rejected_reclassifies_17_preserves_hirakawa_35_and_detects_unused() -> None:
+    entries = load_audit_rejected(AUDIT_REJECTED_PATH)
+    unmapped_js = ROOT_DIR / "viewer" / "unmapped_data.js"
+    assert unmapped_js.is_file()
+    raw_js = unmapped_js.read_text(encoding="utf-8")
+    m = re.search(r"=\s*(\{.*\})\s*;?\s*$", raw_js, re.S)
+    assert m is not None
+    payload = json.loads(m.group(1))
+    planned_items = [it for it in payload["items"] if it["c"] == "planned"]
+    assert len(planned_items) == 52
+
+    reclassified_count = 0
+    remaining_planned: list[dict[str, Any]] = []
+    matched_keys: set[tuple[str, str, str]] = set()
+    for it in planned_items:
+        new_cat, new_reason, new_hint, new_cand, new_share, applied = apply_audit_rejected_override(
+            it["c"],
+            it["r"],
+            it["hint"],
+            list(it.get("cand", [])),
+            int(it.get("share", 0)),
+            municipality=it["muni"],
+            postcode=it["postcode"],
+            town_raw=it["town"],
+            rejected_map=entries,
+        )
+        if applied:
+            reclassified_count += 1
+            matched_keys.add((it["muni"], it["postcode"], it["town"]))
+            assert new_cat == "source_limit"
+            assert new_hint
+            if new_reason == "single_parent":
+                assert new_share >= 2
+            else:
+                assert new_share == 0 and new_cand == []
+        else:
+            remaining_planned.append(it)
+
+    # A1 alone reduces planned 52 -> 35 (all 35 in Hirakawa 02210)
+    assert reclassified_count == 17
+    assert len(remaining_planned) == 35
+    assert {it["muni"] for it in remaining_planned} == {"02210"}
+
+    # Non-planned rows must never be modified even if key matches
+    cat_unchanged, reason_unchanged, _, _, _, applied_non_planned = apply_audit_rejected_override(
+        "source_limit",
+        "no_counterpart",
+        "元の理由",
+        [],
+        0,
+        municipality="01206",
+        postcode="0850224",
+        town_raw="阿寒町雄別横山",
+        rejected_map=entries,
+    )
+    assert not applied_non_planned
+    assert (cat_unchanged, reason_unchanged) == ("source_limit", "no_counterpart")
+
+    # Unused key detection: 0 unused when all 17 matched; flags stale key when present
+    assert find_unused_audit_rejected_keys(matched_keys, entries) == []
+    stale_key = ("99999", "9999999", "存在しない町")
+    entries_with_stale = dict(entries)
+    entries_with_stale[stale_key] = entries[("01206", "0850224", "阿寒町雄別横山")]
+    assert find_unused_audit_rejected_keys(matched_keys, entries_with_stale) == [stale_key]
