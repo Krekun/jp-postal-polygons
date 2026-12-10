@@ -505,14 +505,15 @@ def fetch_region(
 
     city_names = _load_city_names_from_postal(postal_zip_path)
     existing_estat = existing_manifest.get(estat_key)
-    merged_estat: dict[str, dict[str, str | int]] = (
+    existing_estat_map: dict[str, dict[str, str | int]] = (
         dict(existing_estat) if isinstance(existing_estat, dict) else {}
     )
+    fetched_estat: dict[str, dict[str, str | int]] = {}
 
     with ThreadPoolExecutor(max_workers=4) as executor:
         futures = {}
         for code in estat_codes:
-            existing_entry = merged_estat.get(code)
+            existing_entry = existing_estat_map.get(code)
             raw_city_name = (
                 existing_entry.get("city_name") if isinstance(existing_entry, dict) else None
             )
@@ -529,71 +530,114 @@ def fetch_region(
             ] = code
         for future in as_completed(futures):
             city_code, entry = future.result()
-            merged_estat[city_code] = entry
+            fetched_estat[city_code] = entry
 
-    existing_mlit = existing_manifest.get(mlit_isj_key)
-    merged_mlit: dict[str, dict[str, str | int]] = (
-        dict(existing_mlit) if isinstance(existing_mlit, dict) else {}
-    )
+    fetched_mlit: dict[str, dict[str, str | int]] = {}
     for pref_code in sorted(region.pref_codes):
         code, mlit_entry = _fetch_mlit_isj_pref(pref_code=pref_code, force=force, sources=sources)
-        merged_mlit[code] = mlit_entry
+        fetched_mlit[code] = mlit_entry
 
-    existing_oaza = existing_manifest.get(mlit_oaza_key)
-    merged_oaza: dict[str, dict[str, str | int]] = (
-        dict(existing_oaza) if isinstance(existing_oaza, dict) else {}
-    )
+    fetched_oaza: dict[str, dict[str, str | int]] = {}
     if include_oaza:
         for pref_code in sorted(region.pref_codes):
             code, oaza_entry = _fetch_mlit_oaza_isj_pref(
                 pref_code=pref_code, force=force, sources=sources
             )
-            merged_oaza[code] = oaza_entry
+            fetched_oaza[code] = oaza_entry
 
-    existing_abr_town = existing_manifest.get(abr_town_key)
-    merged_abr_town: dict[str, dict[str, str | int]] = (
-        dict(existing_abr_town) if isinstance(existing_abr_town, dict) else {}
-    )
-    existing_abr_pos = existing_manifest.get(abr_pos_key)
-    merged_abr_pos: dict[str, dict[str, str | int]] = (
-        dict(existing_abr_pos) if isinstance(existing_abr_pos, dict) else {}
-    )
+    fetched_abr_town: dict[str, dict[str, str | int]] = {}
+    fetched_abr_pos: dict[str, dict[str, str | int]] = {}
     if include_abr:
         for pref_code in sorted(region.pref_codes):
             code, abr_town_entry = _fetch_abr_town_pref(
                 pref_code=pref_code, force=force, sources=sources
             )
-            merged_abr_town[code] = abr_town_entry
+            fetched_abr_town[code] = abr_town_entry
             code_pos, abr_pos_entry = _fetch_abr_town_pos_pref(
                 pref_code=pref_code, force=force, sources=sources
             )
-            merged_abr_pos[code_pos] = abr_pos_entry
+            fetched_abr_pos[code_pos] = abr_pos_entry
 
-    manifest: dict = {
-        estat_key: {code: merged_estat[code] for code in sorted(merged_estat)},
-        mlit_isj_key: {code: merged_mlit[code] for code in sorted(merged_mlit)},
-        "postal": postal_entry,
-    }
-    if include_oaza or merged_oaza:
-        manifest[mlit_oaza_key] = {code: merged_oaza[code] for code in sorted(merged_oaza)}
-    if include_abr or merged_abr_town:
-        manifest[abr_town_key] = {code: merged_abr_town[code] for code in sorted(merged_abr_town)}
-    if include_abr or merged_abr_pos:
-        manifest[abr_pos_key] = {code: merged_abr_pos[code] for code in sorted(merged_abr_pos)}
-
-    # Write core manifest.json without ever adding special keys (preserving core manifest bytes).
+    # Merge only the fetched deltas under an inter-process file lock so concurrent fetches
+    # never clobber each other, and skip writing when core manifest content is unchanged
+    # (preserving exact on-disk bytes across OSes and non-standard formatting).
     MANIFEST_PATH.parent.mkdir(parents=True, exist_ok=True)
-    _atomic_write_json(MANIFEST_PATH, manifest)
+    lock_path = MANIFEST_PATH.parent / f".{MANIFEST_PATH.name}.lock"
+    with _interprocess_file_lock(lock_path):
+        latest = _load_existing_manifest()
+
+        def _copy_section(key: str) -> dict:
+            val = latest.get(key)
+            return dict(val) if isinstance(val, dict) else {}
+
+        merged_estat = _copy_section(estat_key)
+        merged_estat.update(fetched_estat)
+
+        merged_mlit = _copy_section(mlit_isj_key)
+        merged_mlit.update(fetched_mlit)
+
+        merged_oaza = _copy_section(mlit_oaza_key)
+        merged_oaza.update(fetched_oaza)
+
+        merged_abr_town = _copy_section(abr_town_key)
+        merged_abr_town.update(fetched_abr_town)
+
+        merged_abr_pos = _copy_section(abr_pos_key)
+        merged_abr_pos.update(fetched_abr_pos)
+
+        manifest: dict = {
+            estat_key: {code: merged_estat[code] for code in sorted(merged_estat)},
+            mlit_isj_key: {code: merged_mlit[code] for code in sorted(merged_mlit)},
+            "postal": postal_entry,
+        }
+        if include_oaza or merged_oaza:
+            manifest[mlit_oaza_key] = {code: merged_oaza[code] for code in sorted(merged_oaza)}
+        if include_abr or merged_abr_town:
+            manifest[abr_town_key] = {
+                code: merged_abr_town[code] for code in sorted(merged_abr_town)
+            }
+        if include_abr or merged_abr_pos:
+            manifest[abr_pos_key] = {code: merged_abr_pos[code] for code in sorted(merged_abr_pos)}
+
+        if not MANIFEST_PATH.is_file() or manifest != latest:
+            tmp_path = MANIFEST_PATH.parent / (
+                f".{MANIFEST_PATH.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+            )
+            try:
+                tmp_path.write_text(
+                    json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
+                    encoding="utf-8",
+                )
+                os.replace(tmp_path, MANIFEST_PATH)
+            finally:
+                if tmp_path.exists():
+                    tmp_path.unlink(missing_ok=True)
 
     # Record optional jigyosyo in dedicated sibling data/special_manifest.json so data/manifest.json
     # stays 100% untouched across OSes and non-standard formatting.
     if include_jigyosyo:
         existing_special = _load_existing_special_manifest()
         jigyosyo_entry = _fetch_jigyosyo(force=force, existing_manifest=existing_special)
-        updated_special = dict(existing_special)
-        updated_special["jigyosyo"] = jigyosyo_entry
         SPECIAL_MANIFEST_PATH.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_write_json(SPECIAL_MANIFEST_PATH, updated_special)
+        sp_lock = SPECIAL_MANIFEST_PATH.parent / f".{SPECIAL_MANIFEST_PATH.name}.lock"
+        with _interprocess_file_lock(sp_lock):
+            latest_special = _load_existing_special_manifest()
+            updated_special = dict(latest_special)
+            updated_special["jigyosyo"] = jigyosyo_entry
+            if not SPECIAL_MANIFEST_PATH.is_file() or updated_special != latest_special:
+                tmp_sp = SPECIAL_MANIFEST_PATH.parent / (
+                    f".{SPECIAL_MANIFEST_PATH.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+                )
+                try:
+                    tmp_sp.write_text(
+                        json.dumps(updated_special, indent=2, sort_keys=True, ensure_ascii=False)
+                        + "\n",
+                        encoding="utf-8",
+                    )
+                    os.replace(tmp_sp, SPECIAL_MANIFEST_PATH)
+                finally:
+                    if tmp_sp.exists():
+                        tmp_sp.unlink(missing_ok=True)
 
     return manifest
 

@@ -1004,7 +1004,7 @@ def _build_parser() -> argparse.ArgumentParser:
     special_parser.add_argument(
         "--jigyosyo-zip",
         default=None,
-        help="Optional explicit path to jigyosyo.zip (otherwise resolved from data/manifest.json).",
+        help="Optional explicit path to jigyosyo.zip (otherwise resolved from data/special_manifest.json).",
     )
     special_parser.add_argument(
         "--jigyosyo-version",

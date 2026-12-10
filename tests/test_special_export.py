@@ -349,3 +349,121 @@ def test_export_special_atomic_reproducible_and_strict_guards(tmp_path: Path) ->
             manifest_path=manifest_path,
             postal_zip_path=postal_zip,
         )
+
+
+def test_real_fetch_include_jigyosyo_preserves_manifest_bytes_and_concurrent_merge(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Must-fix #1 & #2: real fetch_region preserves non-standard/CRLF manifest bytes and merges concurrently."""
+    import shutil
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from jp_postal_polygons import ingest
+
+    root = tmp_path / "repo"
+    raw = root / "data" / "raw"
+    manifest_p = root / "data" / "manifest.json"
+    sp_manifest_p = root / "data" / "special_manifest.json"
+    raw.mkdir(parents=True)
+
+    # Create valid synthetic archives for postal, estat (13101 & 26101), mlit (13 & 26), and jigyosyo
+    postal_zip = _make_mini_postal_zip(raw / "utf_ken_all.zip")
+    sources = ingest.load_sources_config()
+    estat_dir = raw / sources.estat_raw_subdir
+    mlit_dir = raw / sources.mlit_isj_raw_subdir
+    estat_dir.mkdir(parents=True)
+    mlit_dir.mkdir(parents=True)
+
+    def _make_estat(p: Path) -> None:
+        with zipfile.ZipFile(p, "w") as zf:
+            zf.writestr("a.shp", b"shp")
+            zf.writestr("a.prj", b"prj")
+
+    def _make_mlit(p: Path) -> None:
+        with zipfile.ZipFile(p, "w") as zf:
+            zf.writestr("a.csv", b"col\n1\n")
+
+    _make_estat(estat_dir / "13101.zip")
+    _make_mlit(mlit_dir / f"13000-{sources.mlit_isj_version}.zip")
+    src_jigyosyo = _make_mini_jigyosyo_zip(tmp_path / "upstream_jigyosyo.zip")
+
+    monkeypatch.setattr(ingest, "ROOT_DIR", root)
+    monkeypatch.setattr(ingest, "RAW_DIR", raw)
+    monkeypatch.setattr(ingest, "MANIFEST_PATH", manifest_p)
+    monkeypatch.setattr(ingest, "SPECIAL_MANIFEST_PATH", sp_manifest_p)
+
+    def _fake_download(url: str, dest: Path, validator) -> None:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if "jigyosyo" in url:
+            shutil.copy2(src_jigyosyo, dest)
+        elif "e-stat" in url:
+            _make_estat(dest)
+        else:
+            _make_mlit(dest)
+        assert validator(dest)
+
+    monkeypatch.setattr(ingest, "_download_to_path", _fake_download)
+
+    spec_13 = RegionSpec(
+        region_id="muni_13101",
+        label="Chiyoda",
+        pref_codes=("13",),
+        municipality_codes=("13101",),
+    )
+    # Initial fetch creates baseline manifest.json
+    base_manifest = ingest.fetch_region(spec_13, force=False, include_jigyosyo=False)
+    assert not sp_manifest_p.exists()
+
+    # 1. Non-standard compact (no trailing newline) AND CRLF manifest bytes stay 100% unchanged
+    # when running real fetch_region(..., include_jigyosyo=True)
+    for raw_bytes in (
+        json.dumps(base_manifest, separators=(",", ":")).encode("utf-8"),
+        (json.dumps(base_manifest, indent=2, sort_keys=True) + "\n")
+        .replace("\n", "\r\n")
+        .encode("utf-8"),
+    ):
+        manifest_p.write_bytes(raw_bytes)
+        ingest.fetch_region(spec_13, force=False, include_jigyosyo=True)
+        assert manifest_p.read_bytes() == raw_bytes
+        assert sp_manifest_p.is_file()
+        assert "jigyosyo" in json.loads(sp_manifest_p.read_text(encoding="utf-8"))
+        assert ingest.verify_jigyosyo_manifest(sp_manifest_p)["sha256"] == _sha256_file(
+            src_jigyosyo
+        )
+
+    # 2. Concurrent 2-region fetch preserves both regions in manifest.json (no lost update)
+    barrier = threading.Barrier(2, timeout=10)
+    orig_fetch_mlit = ingest._fetch_mlit_isj_pref
+
+    def _synced_mlit(pref_code: str, force: bool, sources=None):
+        barrier.wait()
+        return orig_fetch_mlit(pref_code=pref_code, force=force, sources=sources)
+
+    monkeypatch.setattr(ingest, "_fetch_mlit_isj_pref", _synced_mlit)
+    spec_26 = RegionSpec(
+        region_id="muni_26101",
+        label="Kita",
+        pref_codes=("26",),
+        municipality_codes=("26101",),
+    )
+    spec_01 = RegionSpec(
+        region_id="muni_01101",
+        label="Sapporo",
+        pref_codes=("01",),
+        municipality_codes=("01101",),
+    )
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(ingest.fetch_region, spec_26, False, False, False, False)
+        f2 = pool.submit(ingest.fetch_region, spec_01, False, False, False, False)
+        f1.result()
+        f2.result()
+
+    final_manifest = json.loads(manifest_p.read_text(encoding="utf-8"))
+    assert "26101" in final_manifest[sources.estat_manifest_key]
+    assert "01101" in final_manifest[sources.estat_manifest_key]
+    assert "26" in final_manifest[sources.mlit_isj_raw_subdir]
+    assert "01" in final_manifest[sources.mlit_isj_raw_subdir]
+    assert "jigyosyo" not in final_manifest
+    assert postal_zip.is_file()

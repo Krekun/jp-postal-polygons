@@ -170,6 +170,9 @@ def test_mlit_loaders_apply_municipality_crosswalk(tmp_path: Path) -> None:
 
     assert oaza_n == 1
     assert ("22138", "板屋町") in idx.mlit_oaza
+    assert ("22999", "未知町") not in idx.mlit_oaza
     assert blk_n == 2
+    # Old ward name '浜松市中区' remapped via crosswalk to 22138, direct '浜松市中央区' stays 22138
     assert ("22138", "板屋町", "111") in idx.mlit_blocks
     assert ("22138", "元城町", "103") in idx.mlit_blocks
+    assert all(m == "22138" for m, _, _ in idx.mlit_blocks)

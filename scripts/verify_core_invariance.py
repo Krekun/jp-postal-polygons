@@ -321,9 +321,13 @@ def snapshot_core_dist(
         "metadata_core": _strip_provenance(metadata),
         "views": views,
     }
-    if output_dir is not None and output_dir.is_dir():
+    if output_dir is not None:
+        if not output_dir.is_dir():
+            raise FileNotFoundError(f"Specified output_dir not found: {output_dir}")
         snap["output_files"] = snapshot_directory_tree(output_dir)
-    if analytics_db_path is not None and analytics_db_path.is_file():
+    if analytics_db_path is not None:
+        if not analytics_db_path.is_file():
+            raise FileNotFoundError(f"Specified analytics.duckdb not found: {analytics_db_path}")
         snap["analytics_db"] = snapshot_analytics_db(analytics_db_path)
     return snap
 

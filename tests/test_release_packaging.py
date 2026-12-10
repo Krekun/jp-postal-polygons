@@ -1048,12 +1048,39 @@ def test_package_release_include_special_gate_e_and_hf_special(tmp_path: Path) -
     )
     (special_dir / "special_postcodes.parquet").write_bytes(b"PAR1-special-detail")
 
-    # Should-fix #5: duplicate entry in special checksums.sha256 rejected
+    # Should-fix #5: duplicate, missing, and extra entries in special checksums.sha256 rejected
     orig_cs = (special_dir / "checksums.sha256").read_text(encoding="utf-8")
-    (special_dir / "checksums.sha256").write_text(
-        orig_cs + orig_cs.splitlines()[0] + "\n", encoding="utf-8", newline="\n"
+    cs_lines = orig_cs.splitlines()
+    for bad_cs, match_err in (
+        (orig_cs + cs_lines[0] + "\n", "Duplicate path"),
+        ("\n".join(cs_lines[:-1]) + "\n", "file set mismatch"),
+        (orig_cs + f"{'a' * 64}  stray_file.txt\n", "file set mismatch"),
+    ):
+        (special_dir / "checksums.sha256").write_text(bad_cs, encoding="utf-8", newline="\n")
+        with pytest.raises(ValueError, match=match_err):
+            package_release.package_release(
+                version="v2026.12",
+                dist_dir=fx["dist_dir"],
+                manifest_path=fx["manifest"],
+                postal_zip=fx["postal_zip"],
+                viewer_dir=fx["viewer_dir"],
+                out_dir=out_on,
+                license_data_path=fx["license_data"],
+                include_special=True,
+                special_dist_dir=special_dir,
+                jigyosyo_zip=jigyosyo_zip,
+            )
+    (special_dir / "checksums.sha256").write_text(orig_cs, encoding="utf-8", newline="\n")
+
+    # Must-fix #3: version mismatch, region mismatch, and missing core region_id fail BEFORE wiping staging
+    orig_sp_meta = (special_dir / "metadata.json").read_text(encoding="utf-8")
+    wrong_region_meta = json.loads(orig_sp_meta)
+    wrong_region_meta["region_id"] = "tokyo23"
+    (special_dir / "metadata.json").write_text(
+        json.dumps(wrong_region_meta, indent=2) + "\n", encoding="utf-8", newline="\n"
     )
-    with pytest.raises(ValueError, match="Duplicate path"):
+    _rewrite_sp_checksums(special_dir)
+    with pytest.raises(ValueError, match="region_id mismatch"):
         package_release.package_release(
             version="v2026.12",
             dist_dir=fx["dist_dir"],
@@ -1066,7 +1093,31 @@ def test_package_release_include_special_gate_e_and_hf_special(tmp_path: Path) -
             special_dist_dir=special_dir,
             jigyosyo_zip=jigyosyo_zip,
         )
-    (special_dir / "checksums.sha256").write_text(orig_cs, encoding="utf-8", newline="\n")
+    assert sentinel.is_file()
+    (special_dir / "metadata.json").write_text(orig_sp_meta, encoding="utf-8", newline="\n")
+    _rewrite_sp_checksums(special_dir)
+
+    orig_core_meta = (fx["dist_dir"] / "metadata.json").read_text(encoding="utf-8")
+    no_reg_core = json.loads(orig_core_meta)
+    del no_reg_core["quality_gate"]["region_id"]
+    (fx["dist_dir"] / "metadata.json").write_text(
+        json.dumps(no_reg_core, indent=2) + "\n", encoding="utf-8", newline="\n"
+    )
+    with pytest.raises(ValueError, match="missing required 'quality_gate.region_id'"):
+        package_release.package_release(
+            version="v2026.12",
+            dist_dir=fx["dist_dir"],
+            manifest_path=fx["manifest"],
+            postal_zip=fx["postal_zip"],
+            viewer_dir=fx["viewer_dir"],
+            out_dir=out_on,
+            license_data_path=fx["license_data"],
+            include_special=True,
+            special_dist_dir=special_dir,
+            jigyosyo_zip=jigyosyo_zip,
+        )
+    assert sentinel.is_file()
+    (fx["dist_dir"] / "metadata.json").write_text(orig_core_meta, encoding="utf-8", newline="\n")
 
     # Must-fix #1: missing deferred_areas_sha256 in special_manifest.json is rejected
     orig_sp_manifest = (special_dir / "special_manifest.json").read_text(encoding="utf-8")
