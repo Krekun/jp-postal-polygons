@@ -42,6 +42,11 @@ jobs:
       - name: Run pytest
         run: uv run pytest -v
 
+      - name: Verify special-postcodes isolation & invariance harness
+        run: |
+          uv run pytest -v tests/test_special_isolation.py
+          uv run python scripts/verify_core_invariance.py --help > /dev/null
+
       - name: Check viewer JavaScript syntax
         run: |
           node --check viewer/unmapped_data.js
