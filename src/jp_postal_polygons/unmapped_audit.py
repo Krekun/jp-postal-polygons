@@ -219,7 +219,7 @@ def load_audit_rejected(
     機械可読に保持し、最終分類段階でのみ planned -> source_limit へ振り替える。
     """
     if not path.is_file():
-        return {}
+        raise FileNotFoundError(f"Audit rejected ledger not found: {path}")
 
     entries: dict[AuditRejectedKey, AuditRejectedEntry] = {}
     with path.open("r", encoding="utf-8-sig", newline="") as fh:

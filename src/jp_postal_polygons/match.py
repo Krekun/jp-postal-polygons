@@ -1955,9 +1955,10 @@ def _run_pass28_hirakawa_n1_koaza_aggregate(
     """Aggregate Hirakawa (02210) 4-parent N:1 koaza rows onto their parent oaza feature.
 
     crosswalk には元フィーチャ（key_code）につき1回のみ割当を記録し、構成小字行数（N行）による
-    人口多重配分を防止する。いずれかのガード条件から逸脱した場合は親を採用せず自動保留とする。
+    人口多重配分を防止する。MLIT 空間検査結果（feature_mlit_postcodes）が未提供または対象
+    フィーチャ未検査の場合を含め、いずれかのガード条件から逸脱した場合はフェイルクローズで自動保留とする。
     """
-    if not still_unmatched:
+    if not still_unmatched or feature_mlit_postcodes is None:
         return still_unmatched
 
     unmatched_munis = {feat.municipality for _, feat in still_unmatched}
@@ -2044,36 +2045,32 @@ def _run_pass28_hirakawa_n1_koaza_aggregate(
         if has_sibling_pc:
             continue
 
-        # 4. Target parent e-Stat feature lookup: must map to a single key_code.
+        # 4. Target parent e-Stat feature lookup: must map to exactly 1 feature (1 source_row / 1 key_code)
+        #    so population.py never double-counts across multiple source_rows sharing one key_code.
         cand_feats = unmatched_by_muni_oaza.get((m, parent_norm), [])
-        if not cand_feats:
-            continue
-        distinct_key_codes = {feat.key_code for _, feat in cand_feats}
-        if len(distinct_key_codes) != 1:
+        if len(cand_feats) != 1:
             continue
 
-        # 5. Foreign MLIT point non-contamination guard inside parent polygon.
-        if feature_mlit_postcodes is not None:
-            has_foreign_mlit = False
-            for _, feat in cand_feats:
-                contained_pcs = feature_mlit_postcodes.get((m, feat.source_row), set())
-                if contained_pcs - {target_pc}:
-                    has_foreign_mlit = True
-                    break
-            if has_foreign_mlit:
-                continue
+        idx, feat = cand_feats[0]
 
-        # 6. Record assignment ONCE per feature (key_code) to prevent population double-counting.
+        # 5. Foreign MLIT point non-contamination guard inside parent polygon (fail-closed:
+        #    missing key means spatial verification did not complete -> defer).
+        feat_key = (m, feat.source_row)
+        if feat_key not in feature_mlit_postcodes:
+            continue
+        if feature_mlit_postcodes[feat_key] - {target_pc}:
+            continue
+
+        # 6. Record assignment ONCE for the single parent feature to prevent population double-counting.
         ward_name = ward_names.get(m, "")
-        for idx, feat in cand_feats:
-            records_by_idx[idx] = _make_record(
-                feat,
-                ward_name,
-                target_pc,
-                "tier2_oaza_parent",
-                f"hirakawa_n1_koaza_parent:{parent_norm}",
-            )
-            matched_indices.add(idx)
+        records_by_idx[idx] = _make_record(
+            feat,
+            ward_name,
+            target_pc,
+            "tier2_oaza_parent",
+            f"hirakawa_n1_koaza_parent:{parent_norm}",
+        )
+        matched_indices.add(idx)
         assigned_pcs_by_muni[m].add(target_pc)
         assigned_oazas_by_muni[m].add(parent_norm)
 
@@ -2223,7 +2220,15 @@ def quarantine_suspicious_remainders(
         for ps in postal_status
         if ps.status == "unmatched"
         and ps.category not in ("building_floor", "remainder", "homonym_touri")
-    } - ichien_munis
+    }
+    # A4 (M-19) のみを理由に既存の M-12 隔離が解除され、無関係な残余面が tier3_remainder へ
+    # 流出するのを防ぐため、A4 集約が適用された自治体も M-12 隔離対象に維持する。
+    a4_munis = {
+        rec.municipality
+        for rec in crosswalk
+        if rec.match_rule.startswith("hirakawa_n1_koaza_parent:")
+    }
+    suspicious_munis = (suspicious_munis | a4_munis) - ichien_munis
 
     quarantined_features = 0
     quarantined_munis: set[str] = set()

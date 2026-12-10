@@ -245,8 +245,10 @@ def _compute_hirakawa_n1_mlit_postcodes(
     for feat in candidate_feats:
         m_code = feat.municipality
         geom = geometries.get((m_code, feat.source_row))
+        # Fail-closed: omit features whose geometry is missing/empty or whose municipality
+        # has no resolved MLIT spatial index (e.g., both MLIT ZIPs missing), so Pass 2.8
+        # never treats unverified features as contamination-free.
         if geom is None or geom.is_empty or m_code not in trees_by_muni:
-            contained_by_feat[(m_code, feat.source_row)] = set()
             continue
         tree, pt_pcs = trees_by_muni[m_code]
         pcs: set[str] = set()

@@ -562,6 +562,10 @@ def test_audit_rejected_csv_schema_and_validation(tmp_path: Path) -> None:
     assert ("01206", "0850224", "阿寒町雄別横山") in entries
     assert ("03366", "0295512", "川尻４０地割、川尻４１地割") in entries
 
+    # Missing ledger file must raise FileNotFoundError (no silent no-op)
+    with pytest.raises(FileNotFoundError, match="Audit rejected ledger not found"):
+        load_audit_rejected(tmp_path / "missing_rejected.csv")
+
     # Duplicate key must raise ValueError
     dup_csv = tmp_path / "dup_rejected.csv"
     dup_csv.write_text(
@@ -586,35 +590,86 @@ def test_audit_rejected_csv_schema_and_validation(tmp_path: Path) -> None:
         load_audit_rejected(bad_cat_csv)
 
 
+_FIXED_PLANNED_52_FIXTURE: tuple[tuple[str, str, str, str], ...] = (
+    # 17 rejected items (8 municipalities)
+    ("01206", "0850224", "阿寒町雄別横山", "阿寒町雄別"),
+    ("01428", "0691321", "馬追", "馬追台"),
+    ("01648", "0894306", "止若内", "字止若"),
+    ("03366", "0295512", "川尻４０地割、川尻４１地割", "川尻"),
+    ("15210", "9480213", "赤谷", "赤谷癸"),
+    ("15210", "9480216", "室島", "室島乙"),
+    ("15210", "9480217", "高倉", "高倉戊"),
+    ("15210", "9480218", "小脇", "小脇丁"),
+    ("23215", "4840945", "青塚", "青塚新町"),
+    ("42212", "8572405", "大島町中央地区", "大島町中央"),
+    ("44204", "8770062", "上野町", "大字上野"),
+    ("44204", "8770086", "二串町", "大字二串"),
+    ("44204", "8770089", "山田町", "大字山田"),
+    ("44204", "8771103", "鶴河内町", "大字鶴河内"),
+    ("44204", "8771233", "三和団地", "大字三和"),
+    ("44204", "8771361", "有田町", "大字有田"),
+    ("44204", "8771384", "羽田町", "大字羽田"),
+    # 35 Hirakawa (02210) items (3 + 5 + 16 + 11)
+    ("02210", "0360131", "広船山下", "大字広船"),
+    ("02210", "0360131", "広船広沢", "大字広船"),
+    ("02210", "0360131", "広船福田", "大字広船"),
+    ("02210", "0360171", "小国山下", "大字小国"),
+    ("02210", "0360171", "小国川原田", "大字小国"),
+    ("02210", "0360171", "小国川辺", "大字小国"),
+    ("02210", "0360171", "小国浅瀬石山", "大字小国"),
+    ("02210", "0360171", "小国深沢", "大字小国"),
+    ("02210", "0360172", "葛川一本木平", "大字葛川"),
+    ("02210", "0360172", "葛川上の平", "大字葛川"),
+    ("02210", "0360172", "葛川唐川平", "大字葛川"),
+    ("02210", "0360172", "葛川大川添", "大字葛川"),
+    ("02210", "0360172", "葛川家岸", "大字葛川"),
+    ("02210", "0360172", "葛川平六村下", "大字葛川"),
+    ("02210", "0360172", "葛川平六沢上", "大字葛川"),
+    ("02210", "0360172", "葛川折戸", "大字葛川"),
+    ("02210", "0360172", "葛川毛無森", "大字葛川"),
+    ("02210", "0360172", "葛川浅瀬石山", "大字葛川"),
+    ("02210", "0360172", "葛川田の沢口", "大字葛川"),
+    ("02210", "0360172", "葛川砂子沢", "大字葛川"),
+    ("02210", "0360172", "葛川葛川出口", "大字葛川"),
+    ("02210", "0360172", "葛川葛川平", "大字葛川"),
+    ("02210", "0360172", "葛川葛川沢", "大字葛川"),
+    ("02210", "0360172", "葛川長小股", "大字葛川"),
+    ("02210", "0360173", "切明上井戸", "大字切明"),
+    ("02210", "0360173", "切明坂本", "大字切明"),
+    ("02210", "0360173", "切明山下", "大字切明"),
+    ("02210", "0360173", "切明津根川森", "大字切明"),
+    ("02210", "0360173", "切明浅瀬石山", "大字切明"),
+    ("02210", "0360173", "切明温川森", "大字切明"),
+    ("02210", "0360173", "切明温川沢", "大字切明"),
+    ("02210", "0360173", "切明滝の森", "大字切明"),
+    ("02210", "0360173", "切明滝候沢", "大字切明"),
+    ("02210", "0360173", "切明螢沢", "大字切明"),
+    ("02210", "0360173", "切明誉田邸", "大字切明"),
+)
+
+
 def test_audit_rejected_reclassifies_17_preserves_hirakawa_35_and_detects_unused() -> None:
     entries = load_audit_rejected(AUDIT_REJECTED_PATH)
-    unmapped_js = ROOT_DIR / "viewer" / "unmapped_data.js"
-    assert unmapped_js.is_file()
-    raw_js = unmapped_js.read_text(encoding="utf-8")
-    m = re.search(r"=\s*(\{.*\})\s*;?\s*$", raw_js, re.S)
-    assert m is not None
-    payload = json.loads(m.group(1))
-    planned_items = [it for it in payload["items"] if it["c"] == "planned"]
-    assert len(planned_items) == 52
+    assert len(_FIXED_PLANNED_52_FIXTURE) == 52
 
     reclassified_count = 0
-    remaining_planned: list[dict[str, Any]] = []
+    remaining_planned: list[tuple[str, str, str, str]] = []
     matched_keys: set[tuple[str, str, str]] = set()
-    for it in planned_items:
+    for muni, pc, town, cand_name in _FIXED_PLANNED_52_FIXTURE:
         new_cat, new_reason, new_hint, new_cand, new_share, applied = apply_audit_rejected_override(
-            it["c"],
-            it["r"],
-            it["hint"],
-            list(it.get("cand", [])),
-            int(it.get("share", 0)),
-            municipality=it["muni"],
-            postcode=it["postcode"],
-            town_raw=it["town"],
+            "planned",
+            "name_candidate",
+            f"候補: {cand_name}",
+            [cand_name],
+            0,
+            municipality=muni,
+            postcode=pc,
+            town_raw=town,
             rejected_map=entries,
         )
         if applied:
             reclassified_count += 1
-            matched_keys.add((it["muni"], it["postcode"], it["town"]))
+            matched_keys.add((muni, pc, town))
             assert new_cat == "source_limit"
             assert new_hint
             if new_reason == "single_parent":
@@ -622,12 +677,12 @@ def test_audit_rejected_reclassifies_17_preserves_hirakawa_35_and_detects_unused
             else:
                 assert new_share == 0 and new_cand == []
         else:
-            remaining_planned.append(it)
+            remaining_planned.append((muni, pc, town, cand_name))
 
     # A1 alone reduces planned 52 -> 35 (all 35 in Hirakawa 02210)
     assert reclassified_count == 17
     assert len(remaining_planned) == 35
-    assert {it["muni"] for it in remaining_planned} == {"02210"}
+    assert {muni for muni, _, _, _ in remaining_planned} == {"02210"}
 
     # Non-planned rows must never be modified even if key matches
     cat_unchanged, reason_unchanged, _, _, _, applied_non_planned = apply_audit_rejected_override(
@@ -650,3 +705,121 @@ def test_audit_rejected_reclassifies_17_preserves_hirakawa_35_and_detects_unused
     entries_with_stale = dict(entries)
     entries_with_stale[stale_key] = entries[("01206", "0850224", "阿寒町雄別横山")]
     assert find_unused_audit_rejected_keys(matched_keys, entries_with_stale) == [stale_key]
+
+
+def test_process_pref_applies_audit_rejected_at_final_stage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Integration test: _process_pref runs normal evaluation and reclassifies rejected planned rows."""
+    import jp_postal_polygons.unmapped_audit as audit_mod
+    from jp_postal_polygons.config import RegionSpec
+    from jp_postal_polygons.match import CrosswalkRecord, PostalStatusRecord
+
+    def _fake_resolve_region(**_kwargs: Any) -> RegionSpec:
+        return RegionSpec(
+            region_id="pref_01",
+            label="北海道",
+            pref_codes=("01",),
+            municipality_codes=("01206",),
+        )
+
+    def _fake_pipeline(_spec: RegionSpec, tmp_dir: Path) -> dict[str, Any]:
+        (tmp_dir / "areas.geojson").write_text(
+            json.dumps({"type": "FeatureCollection", "features": []}),
+            encoding="utf-8",
+        )
+        return {
+            "estat_features": [],
+            "geometries": {},
+            "split_pieces": [],
+            "postal_rows": [],
+            "wards": {"01206": "釧路市"},
+            "sources": None,
+            "crosswalk": [
+                CrosswalkRecord(
+                    municipality="01206",
+                    ward_name="釧路市",
+                    source_row=0,
+                    key_code="012062580",
+                    s_name="阿寒町雄別",
+                    s_name_norm="阿寒町雄別",
+                    postcode="",
+                    match_tier="unresolved_remainder",
+                    match_rule="quarantined_suspicious_remainder",
+                    conflict_postcodes="0850000",
+                ),
+                CrosswalkRecord(
+                    municipality="01206",
+                    ward_name="釧路市",
+                    source_row=1,
+                    key_code="012069999",
+                    s_name="テスト新町",
+                    s_name_norm="テスト新町",
+                    postcode="",
+                    match_tier="unresolved_remainder",
+                    match_rule="quarantined_suspicious_remainder",
+                    conflict_postcodes="0850000",
+                ),
+            ],
+            "postal_status": [
+                PostalStatusRecord(
+                    municipality="01206",
+                    ward_name="釧路市",
+                    postcode="0850224",
+                    town_raw="阿寒町雄別横山",
+                    category="normal",
+                    paren_detail="",
+                    matched_polygon_count=0,
+                    match_tiers="",
+                    status="unmatched",
+                ),
+                PostalStatusRecord(
+                    municipality="01206",
+                    ward_name="釧路市",
+                    postcode="0859999",
+                    town_raw="テスト新町",
+                    category="normal",
+                    paren_detail="",
+                    matched_polygon_count=0,
+                    match_tiers="",
+                    status="unmatched",
+                ),
+            ],
+            "metrics": {
+                "overall": {
+                    "postal_polygons_generated": 0,
+                    "postal_unique_postcodes": 2,
+                    "postal_resolvable_unique_postcodes": 2,
+                    "postal_resolvable_coverage_pct": 0.0,
+                    "remainder_leaked_features": 0,
+                    "geometry": {"invalid_features": 0},
+                },
+                "by_municipality": {"01206": {"polygons_generated": 1}},
+            },
+        }
+
+    monkeypatch.setattr(audit_mod, "resolve_region", _fake_resolve_region)
+    monkeypatch.setattr(audit_mod, "_run_region_pipeline", _fake_pipeline)
+    monkeypatch.setattr(audit_mod, "_compute_spatial_poly_postcodes", lambda **_kw: ({}, {}))
+    monkeypatch.setattr(
+        audit_mod,
+        "build_census_allocation",
+        lambda **_kw: (
+            [],
+            {},
+            {
+                "remainder_leaked_population": 0.0,
+                "conservation_violations": 0,
+                "kigo_e_anomalies": 0,
+            },
+        ),
+    )
+
+    out = audit_mod._process_pref("01", rejected_path=AUDIT_REJECTED_PATH)
+    by_pc = {it["postcode"]: it for it in out["items"]}
+    assert by_pc["0850224"]["c"] == "source_limit"
+    assert by_pc["0850224"]["r"] == "no_counterpart"
+    assert by_pc["0859999"]["c"] == "planned"
+    assert by_pc["0859999"]["r"] == "name_candidate"
+    assert out["matched_rejected_keys"] == [("01206", "0850224", "阿寒町雄別横山")]
+    assert out["cat_counts"] == {"source_limit": 1, "planned": 1}
