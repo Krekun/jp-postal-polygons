@@ -3,7 +3,7 @@
   "compatibility_date": "2026-12-01",
   "workers_dev": false,
   "assets": {
-    "directory": "dist/release-staging/v2026.12.2/site",
+    "directory": "dist/release-staging/v2026.12.3/site",
     "not_found_handling": "404-page",
     "html_handling": "auto-trailing-slash"
   },

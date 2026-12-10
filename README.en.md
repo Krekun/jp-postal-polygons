@@ -2,10 +2,10 @@
 
 [🇯🇵 日本語](README.md) | 🇺🇸 English
 
-Open, free, and reproducible **estimated 7-digit postal code polygons** and **2020 Census area-weighted population & household estimates** across all 47 prefectures of Japan (**110,163 areas**; Data: **CC BY 4.0**, Code: **MIT**).
+Open, free, and reproducible **estimated 7-digit postal code polygons** and **2020 Census area-weighted population & household estimates** across all 47 prefectures of Japan (**110,167 areas**; Data: **CC BY 4.0**, Code: **MIT**).
 
 - **🗺️ Interactive Web Map**: **https://postal-data.kuretan-lab.com/**
-- **📦 Download Files (GitHub Releases `v2026.12.2`)**: **https://github.com/Krekun/jp-postal-polygons/releases/tag/v2026.12.2**
+- **📦 Download Files (GitHub Releases `v2026.12.3`)**: **https://github.com/Krekun/jp-postal-polygons/releases/tag/v2026.12.3**
 - **🤗 Query Directly with DuckDB / Python (Hugging Face)**: **https://huggingface.co/datasets/Krekun/jp-postal-polygons**
 
 > **Disclaimer**: These are **unofficial estimated data** derived from public open datasets. Suitable for trade-area analysis and rough delivery-zone planning; standalone reliance for official postal delivery verification, legal registration, or taxation is **not recommended** (use alongside official sources). Statutory public surveying under Japan's Survey Act and misleading government-authorship claims remain prohibited.
@@ -27,7 +27,7 @@ Source: jp-postal-polygons by Kuretan (CC BY 4.0, https://postal-data.kuretan-la
 
 > **Key Facts About Japanese Postal Codes & This Dataset**
 > - **Private management & monthly updates**: Postal codes are managed by Japan Post for mail delivery (not administrative boundaries) and are updated **monthly** (while the Census is every 5 years).
-> - **Skyscraper floors, large-business codes & PO boxes provided as separate point files**: Floor-specific skyscraper codes, individual large-business codes (`JIGYOSYO.CSV`), and PO boxes are excluded from 2D polygons, and are provided separately as point data (`special_postcodes.parquet` / `special_postcodes_{version}.zip` and Hugging Face `special/`).
+> - **Skyscraper floors, large-business codes & PO boxes provided as separate point files**: Floor-specific skyscraper codes, individual large-business codes (`JIGYOSYO.CSV`), and PO boxes are excluded from 2D polygons, and are provided separately as point data (`special_postcodes.parquet` / `special_postcodes_{version}.zip` and Hugging Face `special/`; **25,845** detail rows / **25,621** unique codes: 86 skyscrapers / 3,437 floor codes, 20,264 large-office rows, 2,144 PO-box rows).
 > - **Catch-all `0000` codes & exclaves**: Includes broad catch-all codes (`0000`, "areas not listed below") and many exclaves (*tobichi*).
 
 ---
@@ -49,7 +49,7 @@ Each row represents **`municipality_code` × `postal_code`**. Always treat `post
 ## 3. Quick Start
 
 ### 🗺️ QGIS (Prefecture GeoJSON ZIP)
-1. Download and unzip `geojson_v2026.12.2.zip` from [GitHub Releases](https://github.com/Krekun/jp-postal-polygons/releases/tag/v2026.12.2).
+1. Download and unzip `geojson_v2026.12.3.zip` from [GitHub Releases](https://github.com/Krekun/jp-postal-polygons/releases/tag/v2026.12.3).
 2. Drag & drop a prefecture file (e.g., `geojson/23.geojson.gz` for Aichi) into QGIS.
 
 ### 🦆 DuckDB / Python (Zero-Download `hf://` Query)
@@ -62,7 +62,7 @@ LOAD httpfs;
 
 SELECT postal_code, municipality_code, ward_name, postal_town,
        ROUND(population_est, 1) AS pop, is_partial
-FROM read_parquet('hf://datasets/Krekun/jp-postal-polygons@v2026.12.2/japan_postal_areas.parquet')
+FROM read_parquet('hf://datasets/Krekun/jp-postal-polygons@v2026.12.3/japan_postal_areas.parquet')
 WHERE pref_code = '23'
 LIMIT 10;
 ```

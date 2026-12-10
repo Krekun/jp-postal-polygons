@@ -4,11 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>はじめての方へ（図解ガイド）| 日本の郵便番号エリア地図＆推計人口</title>
-  <meta name="description" content="日本郵便・国勢調査・国交省の位置データから推計した、全国47都道府県・110,163エリアの7桁郵便番号ポリゴン地図と推計人口データの図解ガイド（MIT / CC BY 4.0・非公式オープンデータ）。" />
+  <meta name="description" content="日本郵便・国勢調査・国交省の位置データから推計した、全国47都道府県・110,167エリアの7桁郵便番号ポリゴン地図と推計人口データの図解ガイド（MIT / CC BY 4.0・非公式オープンデータ）。" />
   <link rel="canonical" href="https://postal-data.kuretan-lab.com/" />
   <meta property="og:site_name" content="jp-postal-polygons" />
   <meta property="og:title" content="はじめての方へ（図解ガイド）| 日本の郵便番号エリア地図＆推計人口" />
-  <meta property="og:description" content="無料・オープンな全国47都道府県・110,163エリアの推定7桁郵便番号ポリゴン＆推計人口データ（2020年国勢調査×2026年12月郵便番号）。作り方・信頼度・注意点を図解で解説。" />
+  <meta property="og:description" content="無料・オープンな全国47都道府県・110,167エリアの推定7桁郵便番号ポリゴン＆推計人口データ（2020年国勢調査×2026年12月郵便番号）。作り方・信頼度・注意点を図解で解説。" />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://postal-data.kuretan-lab.com/" />
   <meta property="og:locale" content="ja_JP" />
@@ -116,7 +116,7 @@
     </nav>
     <div class="topbar-links" aria-label="外部リンク">
       <a class="topbar-ext" href="https://github.com/Krekun/jp-postal-polygons" target="_blank" rel="noopener noreferrer">GitHub</a>
-      <a class="topbar-ext" href="https://github.com/Krekun/jp-postal-polygons/releases/tag/v2026.12.2" target="_blank" rel="noopener noreferrer">配布データ v2026.12.2</a>
+      <a class="topbar-ext" href="https://github.com/Krekun/jp-postal-polygons/releases/tag/v2026.12.3" target="_blank" rel="noopener noreferrer">配布データ v2026.12.3</a>
       <a class="topbar-ext" href="https://huggingface.co/datasets/Krekun/jp-postal-polygons" target="_blank" rel="noopener noreferrer">HF Datasets</a>
     </div>
   </header>
@@ -130,7 +130,7 @@
       <div class="hero-eyebrow">無料・オープンデータ（CC BY 4.0 / MIT）</div>
       <h1>日本の7桁郵便番号エリア地図</h1>
       <p>
-        郵便番号ごとの推定範囲と、2020年国勢調査をもとにした推計人口・世帯数（全国47都道府県・<span data-metric="areas_count">110,163</span>エリア）。ブラウザ確認・QGIS・Python/DuckDBでそのまま使えます。
+        郵便番号ごとの推定範囲と、2020年国勢調査をもとにした推計人口・世帯数（全国47都道府県・<span data-metric="areas_count">110,167</span>エリア）。ブラウザ確認・QGIS・Python/DuckDBでそのまま使えます。
       </p>
       <form class="hero-search-form" id="heroSearchForm">
         <input class="hero-search-input" id="heroZipInput" type="search" placeholder="7桁郵便番号を入力（例: 450-0002 / 1000005）" aria-label="7桁郵便番号" />
@@ -189,7 +189,7 @@
         <strong>郵便番号を扱う上での常識＆本データの前提：</strong>
         <ul style="margin:6px 0 0;padding-left:18px;">
           <li><strong>民間管理・毎月更新：</strong> 郵便番号は行政境界ではなく民間（日本郵便）が配達用に管理しており、毎月更新されます（国勢調査は5年ごと）。</li>
-          <li><strong>高層ビル階別・大口事業所・私書箱は別ファイル（点データ）で提供：</strong> 高層ビルのフロア別専用番号や大口事業所個別番号・私書箱は 2D ポリゴンには含まれませんが、別ファイル（<code>special_postcodes.parquet</code> / <code>special_postcodes_v2026.12.2.zip</code>・Hugging Face <code>special/</code>）で点データとして提供しています。</li>
+          <li><strong>高層ビル階別・大口事業所・私書箱は別ファイル（点データ）で提供：</strong> 高層ビルのフロア別専用番号や大口事業所個別番号・私書箱は 2D ポリゴンには含まれませんが、別ファイル（<code>special_postcodes.parquet</code> / <code>special_postcodes_v2026.12.3.zip</code>・Hugging Face <code>special/</code>）で点データとして提供しています。</li>
           <li><strong>「0000」などの予備番号と飛び地：</strong> 町名一覧にない場所用の幅広い予備番号（末尾 <code>0000</code> 等）や、飛び地が多く含まれます。</li>
         </ul>
       </div>
@@ -251,7 +251,7 @@
         <strong>郵便番号を扱う上での常識＆本データの前提：</strong>
         <ul style="margin:6px 0 0;padding-left:18px;">
           <li><strong>民間管理・毎月更新：</strong> 郵便番号は行政境界ではなく民間（日本郵便）が配達用に管理しており、毎月更新されます（国勢調査は5年ごと）。</li>
-          <li><strong>高層ビル階別・大口事業所・私書箱は別ファイル（点データ）で提供：</strong> 高層ビルのフロア別専用番号や大口事業所個別番号・私書箱は 2D ポリゴンには含まれませんが、別ファイル（<code>special_postcodes.parquet</code> / <code>special_postcodes_v2026.12.2.zip</code>・Hugging Face <code>special/</code>）で点データとして提供しています。</li>
+          <li><strong>高層ビル階別・大口事業所・私書箱は別ファイル（点データ）で提供：</strong> 高層ビルのフロア別専用番号や大口事業所個別番号・私書箱は 2D ポリゴンには含まれませんが、別ファイル（<code>special_postcodes.parquet</code> / <code>special_postcodes_v2026.12.3.zip</code>・Hugging Face <code>special/</code>）で点データとして提供しています。</li>
           <li><strong>「0000」などの予備番号と飛び地：</strong> 町名一覧にない場所用の幅広い予備番号（末尾 <code>0000</code> 等）や、飛び地が多く含まれます。</li>
         </ul>
       </div>
@@ -266,12 +266,12 @@
           <div>
             <h3>🗺️ QGISで地図を使う（県別 GeoJSON ZIP）</h3>
             <p>
-              ① <a href="https://github.com/Krekun/jp-postal-polygons/releases/download/v2026.12.2/geojson_v2026.12.2.zip" target="_blank" rel="noopener noreferrer"><code>geojson_v2026.12.2.zip</code></a> をダウンロード＆解凍<br/>
+              ① <a href="https://github.com/Krekun/jp-postal-polygons/releases/download/v2026.12.3/geojson_v2026.12.3.zip" target="_blank" rel="noopener noreferrer"><code>geojson_v2026.12.3.zip</code></a> をダウンロード＆解凍<br/>
               ② 使いたい県のファイル（例：愛知県なら <code>geojson/23.geojson.gz</code>）を QGIS 画面へドラッグ＆ドロップ<br/>
               ③「地物情報表示」で郵便番号と推計人口を確認
             </p>
           </div>
-          <a class="btn btn-primary" href="https://github.com/Krekun/jp-postal-polygons/releases/download/v2026.12.2/geojson_v2026.12.2.zip" target="_blank" rel="noopener noreferrer">県別 GeoJSON ZIP をDL →</a>
+          <a class="btn btn-primary" href="https://github.com/Krekun/jp-postal-polygons/releases/download/v2026.12.3/geojson_v2026.12.3.zip" target="_blank" rel="noopener noreferrer">県別 GeoJSON ZIP をDL →</a>
         </div>
         <div class="download-card">
           <div>
@@ -282,11 +282,11 @@
               <pre id="duckdbSql" style="margin:0;padding:10px 12px;background:#0f172a;color:#e2e8f0;border-radius:8px;font-size:11.5px;overflow-x:auto;">INSTALL spatial; INSTALL httpfs;
 LOAD spatial; LOAD httpfs;
 SELECT postal_code, ward_name, postal_town, ROUND(population_est, 1) AS pop
-FROM read_parquet('hf://datasets/Krekun/jp-postal-polygons@v2026.12.2/japan_postal_areas.parquet')
+FROM read_parquet('hf://datasets/Krekun/jp-postal-polygons@v2026.12.3/japan_postal_areas.parquet')
 WHERE pref_code = '23' LIMIT 10;</pre>
             </div>
           </div>
-          <a class="btn btn-soft" href="https://github.com/Krekun/jp-postal-polygons/releases/download/v2026.12.2/japan_postal_areas.parquet" target="_blank" rel="noopener noreferrer">全国 GeoParquet を直DL →</a>
+          <a class="btn btn-soft" href="https://github.com/Krekun/jp-postal-polygons/releases/download/v2026.12.3/japan_postal_areas.parquet" target="_blank" rel="noopener noreferrer">全国 GeoParquet を直DL →</a>
         </div>
       </div>
 
@@ -306,8 +306,8 @@ WHERE pref_code = '23' LIMIT 10;</pre>
           <h3>🔍 未解決データ一覧</h3>
           <p>地図にできなかった郵便番号の理由を検索する。</p>
         </a>
-        <a class="screen-card" href="https://github.com/Krekun/jp-postal-polygons/releases/tag/v2026.12.2" target="_blank" rel="noopener noreferrer">
-          <h3>📦 GitHub Releases (v2026.12.2)</h3>
+        <a class="screen-card" href="https://github.com/Krekun/jp-postal-polygons/releases/tag/v2026.12.3" target="_blank" rel="noopener noreferrer">
+          <h3>📦 GitHub Releases (v2026.12.3)</h3>
           <p>全ファイル・チェックサム・Crosswalk テーブルの一覧を見る。</p>
         </a>
         <a class="screen-card" href="https://qiita.com/Kuretan_vr/items/76acaf4a6fb2480c051a" target="_blank" rel="noopener noreferrer">
@@ -319,7 +319,7 @@ WHERE pref_code = '23' LIMIT 10;</pre>
         <strong>郵便番号を扱う上での常識＆本データの前提：</strong>
         <ul style="margin:6px 0 0;padding-left:18px;">
           <li><strong>民間管理・毎月更新：</strong> 郵便番号は行政境界ではなく民間（日本郵便）が配達用に管理しており、毎月更新されます（国勢調査は5年ごと）。</li>
-          <li><strong>高層ビル階別・大口事業所・私書箱は別ファイル（点データ）で提供：</strong> 高層ビルのフロア別専用番号や大口事業所個別番号・私書箱は 2D ポリゴンには含まれませんが、別ファイル（<code>special_postcodes.parquet</code> / <code>special_postcodes_v2026.12.2.zip</code>・Hugging Face <code>special/</code>）で点データとして提供しています。</li>
+          <li><strong>高層ビル階別・大口事業所・私書箱は別ファイル（点データ）で提供：</strong> 高層ビルのフロア別専用番号や大口事業所個別番号・私書箱は 2D ポリゴンには含まれませんが、別ファイル（<code>special_postcodes.parquet</code> / <code>special_postcodes_v2026.12.3.zip</code>・Hugging Face <code>special/</code>）で点データとして提供しています。</li>
           <li><strong>「0000」などの予備番号と飛び地：</strong> 町名一覧にない場所用の幅広い予備番号（末尾 <code>0000</code> 等）や、飛び地が多く含まれます。</li>
         </ul>
       </div>
@@ -331,7 +331,7 @@ WHERE pref_code = '23' LIMIT 10;</pre>
     <div class="site-footer-inner">
       <div class="footer-links">
         <a href="https://github.com/Krekun/jp-postal-polygons" target="_blank" rel="noopener noreferrer">GitHub リポジトリ</a>
-        <a href="https://github.com/Krekun/jp-postal-polygons/releases/tag/v2026.12.2" target="_blank" rel="noopener noreferrer">GitHub Releases (v2026.12.2)</a>
+        <a href="https://github.com/Krekun/jp-postal-polygons/releases/tag/v2026.12.3" target="_blank" rel="noopener noreferrer">GitHub Releases (v2026.12.3)</a>
         <a href="https://huggingface.co/datasets/Krekun/jp-postal-polygons" target="_blank" rel="noopener noreferrer">Hugging Face Datasets</a>
       </div>
       <div class="footer-meta">
@@ -389,7 +389,7 @@ WHERE pref_code = '23' LIMIT 10;</pre>
         document.getElementById("fileBanner").style.display = "block";
         return;
       }
-      fetch(isPublicSite ? "dist/v2026.12.2/metadata.json" : "../dist/v2026.12.2/metadata.json")
+      fetch(isPublicSite ? "dist/v2026.12.3/metadata.json" : "../dist/v2026.12.3/metadata.json")
         .then((r) => (r.ok ? r.json() : null))
         .then((meta) => {
           if (!meta) return;

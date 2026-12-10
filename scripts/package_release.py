@@ -29,7 +29,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-DEFAULT_VERSION = "v2026.12.2"
+DEFAULT_VERSION = "v2026.12.3"
 DEFAULT_MANIFEST = Path("data/manifest.json")
 DEFAULT_SPECIAL_MANIFEST = Path("data/special_manifest.json")
 DEFAULT_POSTAL_ZIP = Path("data/raw/utf_ken_all.zip")
