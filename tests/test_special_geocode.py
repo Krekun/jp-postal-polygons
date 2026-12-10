@@ -1,0 +1,90 @@
+"""Unit tests for 5-tier JIS-scoped geocoding precedence, ambiguity downgrade, and validation."""
+
+from __future__ import annotations
+
+import pytest
+
+from jp_postal_polygons.special_postcodes.geocode import (
+    ReferenceGeocodeIndex,
+    extract_town_and_block,
+    normalize_detail_key,
+)
+from jp_postal_polygons.special_postcodes.schema import validate_point_coords
+
+
+def test_normalize_detail_key_preserves_range_tilde() -> None:
+    assert normalize_detail_key("１－２－３") == "1-2-3"
+    assert normalize_detail_key("１～５番地") == "1～5番地"
+    assert normalize_detail_key("   ") is None
+    assert normalize_detail_key(None) is None
+
+
+def test_extract_town_and_block_never_reuses_bare_number_as_chome_and_block() -> None:
+    # Bare single number without chome: keep bare town, use number as block only
+    assert extract_town_and_block("丸の内", "5") == ("丸の内", "5")
+    # Explicit chome + block
+    assert extract_town_and_block("丸の内1丁目", "2-3") == ("丸の内1丁目", "2")
+    # Hyphenated chome-block in detail
+    assert extract_town_and_block("丸の内", "1-2-3") == ("丸の内1丁目", "2")
+    # Chome in detail
+    assert extract_town_and_block("丸の内", "2丁目7-2") == ("丸の内2丁目", "7")
+
+
+def test_five_tier_precedence_and_ambiguity_downgrade() -> None:
+    idx = ReferenceGeocodeIndex()
+    # Ambiguous block candidates -> must downgrade to town!
+    idx.mlit_blocks[("13101", "丸の内1丁目", "1")].extend(
+        [
+            (139.760, 35.680, "mlit20a:a"),
+            (139.770, 35.690, "mlit20a:b"),
+        ]
+    )
+    # Unique town candidate
+    idx.mlit_oaza[("13101", "丸の内1丁目")].append((139.765, 35.681, "mlit19b:13101001"))
+    # ABR fallback town (no MLIT 19.0b)
+    idx.abr_towns[("13101", "大手町")].append((139.766, 35.686, "abr:13101:0001"))
+    # Parent polygon fallback
+    idx.general_postcodes_by_town[("13101", "丸の内1丁目")].add("1000005")
+    idx.general_postcodes_by_town[("13101", "霞が関")].add("1000013")
+    idx.parent_polygon_points[("13101", "1000013")] = (139.751, 35.675, "postal_area:13101:1000013")
+    # Municipality fallback
+    idx.municipality_points["13101"] = (139.753, 35.694, "municipality:13101")
+    idx.finalize_dictionaries()
+
+    # Ambiguous block -> downgrades to town (mlit_19_0b_oaza) with geocode_reason='ambiguous'
+    r1 = idx.geocode(municipality_code="13101", town_key="丸の内1丁目", detail_key="1-1")
+    assert r1.location_precision == "town"
+    assert r1.geocode_method == "mlit_19_0b_oaza"
+    assert r1.geocode_reason == "ambiguous"
+    assert r1.parent_postcode == "1000005"
+
+    # ABR fallback
+    r2 = idx.geocode(municipality_code="13101", town_key="大手町", detail_key=None)
+    assert r2.location_precision == "town"
+    assert r2.geocode_method == "abr_town"
+
+    # Parent polygon fallback
+    r3 = idx.geocode(municipality_code="13101", town_key="霞が関", detail_key=None)
+    assert r3.location_precision == "postal_area"
+    assert r3.geocode_method == "parent_polygon_surface"
+    assert r3.parent_postcode == "1000013"
+
+    # Municipality fallback
+    r4 = idx.geocode(municipality_code="13101", town_key="未知町", detail_key=None)
+    assert r4.location_precision == "municipality"
+    assert r4.geocode_method == "municipality_surface"
+
+    # Unknown JIS -> unlocated
+    r5 = idx.geocode(municipality_code="99999", town_key="未知町", detail_key=None)
+    assert r5.location_precision == "unlocated"
+    assert r5.geocode_method == "none"
+    assert r5.lon is None and r5.lat is None
+
+
+def test_validate_point_coords_rejects_nan_and_zero() -> None:
+    with pytest.raises(ValueError, match="Non-finite"):
+        validate_point_coords(float("nan"), 35.6)
+    with pytest.raises(ValueError, match="Placeholder"):
+        validate_point_coords(0.0, 0.0)
+    with pytest.raises(ValueError, match="Out-of-range"):
+        validate_point_coords(200.0, 35.6)

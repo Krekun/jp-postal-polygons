@@ -26,6 +26,10 @@ POSTAL_URLS: list[str] = [
     "https://www.post.japanpost.jp/zipcode/dl/utf/zip/utf_ken_all.zip",
 ]
 
+JIGYOSYO_URL: str = (
+    "https://www.post.japanpost.jp/service/search/zipcode/download/office/zip/jigyosyo.zip"
+)
+
 ESTAT_URL_TEMPLATE: str = (
     "https://www.e-stat.go.jp/gis/statmap-search/data"
     "?dlserveyId={survey_id}&code={city_code}&coordSys=1&format=shape&downloadType=5&datum=2011"

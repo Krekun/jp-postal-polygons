@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from jp_postal_polygons.config import (
+    JIGYOSYO_URL,
     MANIFEST_PATH,
     POSTAL_URLS,
     RAW_DIR,
@@ -95,6 +96,81 @@ def _is_valid_isj_zip(path: Path) -> bool:
             return any(name.endswith(".csv") for name in names)
     except (zipfile.BadZipFile, OSError):
         return False
+
+
+def _is_valid_jigyosyo_zip(path: Path) -> bool:
+    """Return True if path is a valid ZIP archive containing a single root JIGYOSYO.CSV (strict CP932, 13 cols)."""
+    if not path.is_file():
+        return False
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            if zf.testzip() is not None:
+                return False
+            root_matches = [
+                name
+                for name in zf.namelist()
+                if "/" not in name.rstrip("/")
+                and "\\" not in name
+                and name.lower() == "jigyosyo.csv"
+            ]
+            if len(root_matches) != 1:
+                return False
+            with zf.open(root_matches[0], "r") as raw_fh:
+                reader = csv.reader(
+                    io.TextIOWrapper(raw_fh, encoding="cp932", errors="strict", newline=""),
+                    strict=True,
+                )
+                row_count = 0
+                for row in reader:
+                    if len(row) != 13:
+                        return False
+                    row_count += 1
+                return row_count > 0
+    except (zipfile.BadZipFile, OSError, UnicodeDecodeError, csv.Error):
+        return False
+
+
+def _fetch_jigyosyo(
+    force: bool,
+    existing_manifest: dict,
+    *,
+    version: str | None = None,
+) -> dict[str, str | int]:
+    """Download Japan Post jigyosyo.zip to data/raw/special/jigyosyo/{sha256}/jigyosyo.zip."""
+    existing_entry = existing_manifest.get("jigyosyo")
+    if not force and isinstance(existing_entry, dict):
+        rel = existing_entry.get("relative_path") or existing_entry.get("path")
+        expected_sha = existing_entry.get("sha256")
+        if isinstance(rel, str) and isinstance(expected_sha, str):
+            existing_path = (ROOT_DIR / rel).resolve()
+            if (
+                existing_path.is_file()
+                and _is_valid_jigyosyo_zip(existing_path)
+                and _sha256_file(existing_path) == expected_sha
+            ):
+                return dict(existing_entry)
+
+    staging_dir = RAW_DIR / "special" / "jigyosyo"
+    staging_dir.mkdir(parents=True, exist_ok=True)
+    tmp_zip = staging_dir / f".download_{os.getpid()}.zip"
+    try:
+        _download_to_path(JIGYOSYO_URL, tmp_zip, _is_valid_jigyosyo_zip)
+        sha = _sha256_file(tmp_zip)
+        final_dest = staging_dir / sha / "jigyosyo.zip"
+        final_dest.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(tmp_zip, final_dest)
+    finally:
+        if tmp_zip.exists():
+            tmp_zip.unlink(missing_ok=True)
+
+    entry = _build_entry_metadata(
+        final_dest,
+        JIGYOSYO_URL,
+        entry_type="japanpost_jigyosyo",
+        version=version,
+    )
+    entry["path"] = entry["relative_path"]
+    return entry
 
 
 def _download_to_path(url: str, dest: Path, validator) -> None:
@@ -337,6 +413,7 @@ def fetch_region(
     force: bool = False,
     include_oaza: bool = False,
     include_abr: bool = False,
+    include_jigyosyo: bool = False,
 ) -> dict:
     """Fetch raw Japan Post, e-Stat, MLIT ISJ, and optional ABR archives into manifest.json."""
     sources = load_sources_config()
@@ -440,11 +517,19 @@ def fetch_region(
     if include_abr or merged_abr_pos:
         manifest[abr_pos_key] = {code: merged_abr_pos[code] for code in sorted(merged_abr_pos)}
 
+    # Preserve existing optional 'jigyosyo' key on normal fetch; update only when requested
+    if include_jigyosyo:
+        manifest["jigyosyo"] = _fetch_jigyosyo(force=force, existing_manifest=existing_manifest)
+    elif isinstance(existing_manifest.get("jigyosyo"), dict):
+        manifest["jigyosyo"] = dict(existing_manifest["jigyosyo"])
+
     MANIFEST_PATH.parent.mkdir(parents=True, exist_ok=True)
-    MANIFEST_PATH.write_text(
+    tmp_manifest = MANIFEST_PATH.with_suffix(".json.tmp")
+    tmp_manifest.write_text(
         json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
+    os.replace(tmp_manifest, MANIFEST_PATH)
     return manifest
 
 
@@ -452,6 +537,7 @@ def fetch_all(
     force: bool = False,
     include_oaza: bool = False,
     include_abr: bool = False,
+    include_jigyosyo: bool = False,
 ) -> dict:
     """Fetch all regions configured in config/regions.json."""
     regions = load_regions()
@@ -467,7 +553,11 @@ def fetch_all(
     for region_id in sorted(regions.keys()):
         resolved = resolve_region(region=region_id)
         manifest = fetch_region(
-            resolved, force=force, include_oaza=include_oaza, include_abr=include_abr
+            resolved,
+            force=force,
+            include_oaza=include_oaza,
+            include_abr=include_abr,
+            include_jigyosyo=include_jigyosyo,
         )
     return manifest
 
@@ -571,13 +661,27 @@ def verify_manifest(region: RegionSpec | None = None) -> dict:
                     if pref_code in opt_map:
                         _verify_entry(opt_map[pref_code], f"{opt_key}.{pref_code}")
     else:
-        entries = list(_iter_manifest_entries(manifest))
+        # Exclude optional special-postcodes key ('jigyosyo') from core manifest verification
+        core_manifest = {k: v for k, v in manifest.items() if k != "jigyosyo"}
+        entries = list(_iter_manifest_entries(core_manifest))
         if not entries:
             raise ValueError(f"Manifest contains no file entries: {MANIFEST_PATH}")
         for entry in entries:
             _verify_entry(entry, str(entry.get("relative_path", "unknown")))
 
     return manifest
+
+
+def verify_jigyosyo_manifest() -> dict[str, str | int]:
+    """Verify the optional 'jigyosyo' entry in data/manifest.json for special-postcodes builds."""
+    if not MANIFEST_PATH.is_file():
+        raise ValueError(f"Manifest file not found: {MANIFEST_PATH}")
+    manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict) or "jigyosyo" not in manifest:
+        raise ValueError("Manifest missing required 'jigyosyo' section")
+    entry = manifest["jigyosyo"]
+    _verify_entry(entry, "jigyosyo")
+    return entry
 
 
 def main() -> None:

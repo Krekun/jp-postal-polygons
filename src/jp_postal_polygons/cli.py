@@ -358,11 +358,12 @@ def _cmd_fetch(
     force: bool,
     include_oaza: bool = False,
     include_abr: bool = False,
+    include_jigyosyo: bool = False,
     region: str | None = None,
     pref: str | None = None,
     municipalities: list[str] | None = None,
 ) -> RegionSpec | None:
-    """Fetch raw Japan Post, e-Stat, MLIT ISJ, and optional ABR archives and verify manifest."""
+    """Fetch raw Japan Post, e-Stat, MLIT ISJ, and optional ABR/JIGYOSYO archives and verify manifest."""
     sources = load_sources_config()
     estat_key = sources.estat_manifest_key
     mlit_key = sources.mlit_isj_raw_subdir
@@ -379,13 +380,18 @@ def _cmd_fetch(
             force=force,
             include_oaza=include_oaza,
             include_abr=include_abr,
+            include_jigyosyo=include_jigyosyo,
         )
         verified = ingest.verify_manifest(region_spec)
+        if include_jigyosyo:
+            ingest.verify_jigyosyo_manifest()
         extra_msg = "".join(
             f", {key}={len(verified.get(key, {}))}"
             for key in (oaza_key, abr_town_key, abr_pos_key)
             if key in verified
         )
+        if include_jigyosyo:
+            extra_msg += ", jigyosyo=1"
         print(
             f"Fetch complete ({region_spec.region_id}): postal=1, "
             f"{estat_key}={len(region_spec.municipality_codes)} "
@@ -394,8 +400,15 @@ def _cmd_fetch(
         )
         return region_spec
 
-    ingest.fetch_all(force=force, include_oaza=include_oaza, include_abr=include_abr)
+    ingest.fetch_all(
+        force=force,
+        include_oaza=include_oaza,
+        include_abr=include_abr,
+        include_jigyosyo=include_jigyosyo,
+    )
     verified = ingest.verify_manifest()
+    if include_jigyosyo:
+        ingest.verify_jigyosyo_manifest()
     estat_count = len(verified.get(estat_key, {}))
     mlit_count = len(verified.get(mlit_key, {}))
     extra_msg = "".join(
@@ -403,6 +416,8 @@ def _cmd_fetch(
         for key in (oaza_key, abr_town_key, abr_pos_key)
         if key in verified
     )
+    if include_jigyosyo:
+        extra_msg += ", jigyosyo=1"
     print(
         f"Fetch complete (all): postal=1, {estat_key}={estat_count}, "
         f"{mlit_key}={mlit_count}{extra_msg} (manifest verified)"
@@ -785,6 +800,47 @@ def _cmd_export_db() -> None:
     print(f"Analytics DB rebuilt ({db_path}): {counts_str}")
 
 
+def _cmd_export_special(
+    *,
+    region_spec: RegionSpec,
+    dataset_version: str,
+    postal_version: str,
+    sources_raw: str,
+    core_dist_dir: Path,
+    out_dir: Path,
+    jigyosyo_zip: Path | None,
+    jigyosyo_version: str | None,
+    use_abr: bool,
+    row_group_size: int,
+) -> None:
+    """Lazily import special_postcodes and export sibling dist/special-postcodes/{version}/."""
+    from jp_postal_polygons.special_postcodes.export import export_special_postcodes
+
+    sources = [item.strip() for item in sources_raw.split(",") if item.strip()]
+    meta = export_special_postcodes(
+        region_spec=region_spec,
+        dataset_version=dataset_version,
+        postal_version=postal_version,
+        sources=sources,
+        core_dist_dir=core_dist_dir,
+        out_dir=out_dir,
+        jigyosyo_zip_path=jigyosyo_zip,
+        jigyosyo_version=jigyosyo_version,
+        use_abr=use_abr,
+        row_group_size=row_group_size,
+    )
+    counts = meta["counts"]
+    print(
+        f"Special export complete ({region_spec.region_id}, {dataset_version}, "
+        f"sources={','.join(meta['sources'])}): "
+        f"detail={counts['detail_records']}, "
+        f"summary={counts['summary_postcodes']}, "
+        f"located={counts['located_records']}, "
+        f"unlocated={counts['unlocated_records']}, "
+        f"out_dir={out_dir}"
+    )
+
+
 def _add_region_selector_args(parser: argparse.ArgumentParser) -> None:
     """Add --region, --pref, and --municipalities selector flags to a subparser."""
     parser.add_argument(
@@ -831,6 +887,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--include-abr",
         action="store_true",
         help="Also fetch Digital Agency ABR town and town position archives and record in manifest.json.",
+    )
+    fetch_parser.add_argument(
+        "--include-jigyosyo",
+        action="store_true",
+        help="Also fetch Japan Post JIGYOSYO.CSV archive for special-postcodes export.",
     )
     _add_region_selector_args(fetch_parser)
 
@@ -910,6 +971,58 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Rebuild output/analytics.duckdb from all built region outputs.",
     )
 
+    special_parser = subparsers.add_parser(
+        "export-special",
+        help="Export isolated special-postcodes point datasets into dist/special-postcodes/<version>.",
+    )
+    _add_region_selector_args(special_parser)
+    special_parser.add_argument(
+        "--version",
+        default=default_ver,
+        help=f"Release CalVer version tag matching core dist (default: {default_ver}).",
+    )
+    special_parser.add_argument(
+        "--postal-version",
+        default=default_postal_ver,
+        help=f"Japan Post source version label (default: {default_postal_ver}).",
+    )
+    special_parser.add_argument(
+        "--sources",
+        required=True,
+        help="Comma-separated special sources to include (e.g. 'building-floor' or 'building-floor,jigyosyo').",
+    )
+    special_parser.add_argument(
+        "--core-dist-dir",
+        default=None,
+        help="Read-only core distribution directory (default: dist/<version>).",
+    )
+    special_parser.add_argument(
+        "--out-dir",
+        default=None,
+        help="Sibling special output directory (default: dist/special-postcodes/<version>).",
+    )
+    special_parser.add_argument(
+        "--jigyosyo-zip",
+        default=None,
+        help="Optional explicit path to jigyosyo.zip (otherwise resolved from data/manifest.json).",
+    )
+    special_parser.add_argument(
+        "--jigyosyo-version",
+        default=None,
+        help="Optional JIGYOSYO source version label (defaults to --postal-version).",
+    )
+    special_parser.add_argument(
+        "--use-abr",
+        action="store_true",
+        help="Enable optional Digital Agency ABR town position lookup.",
+    )
+    special_parser.add_argument(
+        "--row-group-size",
+        type=int,
+        default=8192,
+        help="GeoParquet row group size (default: 8192).",
+    )
+
     return parser
 
 
@@ -929,6 +1042,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             force=args.force,
             include_oaza=args.include_oaza,
             include_abr=args.include_abr,
+            include_jigyosyo=args.include_jigyosyo,
             region=args.region,
             pref=args.pref,
             municipalities=munis,
@@ -974,6 +1088,33 @@ def main(argv: Sequence[str] | None = None) -> None:
             run_benchmark=args.benchmark_row_groups,
             enforce_quality_gate=args.enforce_quality_gate,
             emit_unmapped=args.emit_unmapped,
+        )
+    elif args.command == "export-special":
+        region_spec = _resolve_cli_region(
+            args.region,
+            args.pref,
+            munis,
+            default_region="all_japan",
+        )
+        core_dist_dir = (
+            Path(args.core_dist_dir) if args.core_dist_dir else (ROOT_DIR / "dist" / args.version)
+        )
+        out_dir = (
+            Path(args.out_dir)
+            if args.out_dir
+            else (ROOT_DIR / "dist" / "special-postcodes" / args.version)
+        )
+        _cmd_export_special(
+            region_spec=region_spec,
+            dataset_version=args.version,
+            postal_version=args.postal_version,
+            sources_raw=args.sources,
+            core_dist_dir=core_dist_dir,
+            out_dir=out_dir,
+            jigyosyo_zip=Path(args.jigyosyo_zip) if args.jigyosyo_zip else None,
+            jigyosyo_version=args.jigyosyo_version,
+            use_abr=args.use_abr,
+            row_group_size=args.row_group_size,
         )
 
 

@@ -806,3 +806,158 @@ def test_ux_ordering_in_release_notes_and_hf_readme(tmp_path: Path) -> None:
         "hf://datasets/Krekun/jp-postal-polygons@v2026.12/japan_postal_areas.parquet" in hf_readme
     )
     assert hf_readme.index("hf://datasets/") < hf_readme.index("<details>")
+
+
+def test_package_release_include_special_gate_e_and_hf_special(tmp_path: Path) -> None:
+    """Gate E: --include-special OFF vs ON preserves all 4 core payloads, site/, and HF core files."""
+    fx = _create_release_fixture(tmp_path)
+
+    # Create synthetic jigyosyo.zip and special dist directory
+    jigyosyo_zip = tmp_path / "data" / "raw" / "special" / "jigyosyo" / "jigyosyo.zip"
+    jigyosyo_zip.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(jigyosyo_zip, "w") as zf:
+        zf.writestr("JIGYOSYO.CSV", b"13101,test\r\n")
+    j_sha = _sha256_bytes(jigyosyo_zip.read_bytes())
+
+    special_dir = tmp_path / "dist" / "special-postcodes" / "v2026.12"
+    special_dir.mkdir(parents=True)
+    (special_dir / "special_postcodes.parquet").write_bytes(b"PAR1-special-detail")
+    (special_dir / "special_postcode_summary.parquet").write_bytes(b"PAR1-special-summary")
+    (special_dir / "special_views.sql").write_text(
+        "-- DuckDB analytical views for jp-postal-polygons special postcodes Parquet files\n\n"
+        "CREATE OR REPLACE VIEW v_special_postcodes AS\n"
+        "SELECT * FROM read_parquet('special_postcodes.parquet');\n\n"
+        "CREATE OR REPLACE VIEW v_special_postcode_summary AS\n"
+        "SELECT * FROM read_parquet('special_postcode_summary.parquet');\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    (special_dir / "metadata.json").write_text(
+        json.dumps(
+            {
+                "dataset_version": "v2026.12",
+                "counts": {
+                    "detail_records": 25845,
+                    "summary_postcodes": 25621,
+                    "located_records": 25845,
+                    "by_precision": {"block": 15000, "town": 10000, "postal_area": 845},
+                },
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    (special_dir / "special_manifest.json").write_text(
+        json.dumps(
+            {
+                "dataset_version": "v2026.12",
+                "inputs": {
+                    "jigyosyo": {
+                        "version": "2026.12",
+                        "sha256": j_sha,
+                        "filename": "jigyosyo_2026.12.zip",
+                    }
+                },
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    sp_lines = [
+        f"{_sha256_bytes((special_dir / f).read_bytes())}  {f}\n"
+        for f in sorted(
+            (
+                "special_postcodes.parquet",
+                "special_postcode_summary.parquet",
+                "special_views.sql",
+                "metadata.json",
+                "special_manifest.json",
+            )
+        )
+    ]
+    (special_dir / "checksums.sha256").write_text("".join(sp_lines), encoding="utf-8", newline="\n")
+
+    out_off = tmp_path / "staging_off" / "v2026.12"
+    out_on = tmp_path / "staging_on" / "v2026.12"
+
+    package_release.package_release(
+        version="v2026.12",
+        dist_dir=fx["dist_dir"],
+        manifest_path=fx["manifest"],
+        postal_zip=fx["postal_zip"],
+        viewer_dir=fx["viewer_dir"],
+        out_dir=out_off,
+        license_data_path=fx["license_data"],
+        include_special=False,
+    )
+    res_on = package_release.package_release(
+        version="v2026.12",
+        dist_dir=fx["dist_dir"],
+        manifest_path=fx["manifest"],
+        postal_zip=fx["postal_zip"],
+        viewer_dir=fx["viewer_dir"],
+        out_dir=out_on,
+        license_data_path=fx["license_data"],
+        include_special=True,
+        special_dist_dir=special_dir,
+        jigyosyo_zip=jigyosyo_zip,
+    )
+
+    verifier = _load_script_module("verify_core_invariance", "scripts/verify_core_invariance.py")
+    assert verifier.verify_packaging_compatibility(out_off, out_on, "v2026.12") == []
+
+    # Verify 6th GitHub asset contains jigyosyo_2026.12.zip and exact byte match on restore
+    sp_zip = res_on["github_dir"] / "special_postcodes_v2026.12.zip"
+    assert sp_zip.is_file()
+    with zipfile.ZipFile(sp_zip) as zf:
+        names = set(zf.namelist())
+        assert "jigyosyo_2026.12.zip" in names
+        assert "special_postcodes.parquet" in names
+        assert "special_postcode_summary.parquet" in names
+        assert _sha256_bytes(zf.read("jigyosyo_2026.12.zip")) == j_sha
+
+    # Verify HF special/ staging validates cleanly with publish_hf.validate_staging_dir
+    hf_on = res_on["huggingface_dir"]
+    summary = publish_hf.validate_staging_dir(hf_on)
+    assert "special_postcodes" in summary.config_names
+    assert "special_postcode_summary" in summary.config_names
+    assert "special/special_postcodes.parquet" in summary.data_file_paths
+    assert (hf_on / "special" / "special_views_hf.sql").is_file()
+    hf_sp_sql = (hf_on / "special" / "special_views_hf.sql").read_text(encoding="utf-8")
+    assert (
+        "hf://datasets/Krekun/jp-postal-polygons@v2026.12/special/special_postcodes.parquet"
+        in hf_sp_sql
+    )
+    assert not (hf_on / "special" / "jigyosyo_2026.12.zip").exists()
+    checked_hf_sp = _verify_sha256_manifest(
+        hf_on / "special", hf_on / "special" / "checksums.sha256"
+    )
+    assert "jigyosyo_2026.12.zip" not in checked_hf_sp
+
+    # Verify manifest projection: adding 'jigyosyo' to manifest.json must NOT change extras ZIP
+    manifest_with_j = json.loads(fx["manifest"].read_text(encoding="utf-8"))
+    manifest_with_j["jigyosyo"] = {
+        "relative_path": "data/raw/special/jigyosyo/jigyosyo.zip",
+        "sha256": j_sha,
+    }
+    fx["manifest"].write_text(
+        json.dumps(manifest_with_j, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    out_projected = tmp_path / "staging_proj" / "v2026.12"
+    res_proj = package_release.package_release(
+        version="v2026.12",
+        dist_dir=fx["dist_dir"],
+        manifest_path=fx["manifest"],
+        postal_zip=fx["postal_zip"],
+        viewer_dir=fx["viewer_dir"],
+        out_dir=out_projected,
+        license_data_path=fx["license_data"],
+        include_special=False,
+    )
+    with zipfile.ZipFile(res_proj["github_dir"] / "extras_v2026.12.zip") as zf:
+        proj_manifest = json.loads(zf.read("manifest_v2026.12.json").decode("utf-8"))
+        assert "jigyosyo" not in proj_manifest
