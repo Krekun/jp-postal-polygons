@@ -10,7 +10,9 @@ import tempfile
 import time
 import zipfile
 from collections import Counter, defaultdict
+from collections.abc import Iterable, Mapping
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +22,7 @@ from shapely.geometry.base import BaseGeometry
 
 from jp_postal_polygons.cli import _run_region_pipeline
 from jp_postal_polygons.config import (
+    AUDIT_REJECTED_PATH,
     RAW_DIR,
     ROOT_DIR,
     SourcesConfig,
@@ -161,6 +164,168 @@ _REL_ORDER = {"EXACT": 0, "PARENT_OF_E": 1, "CHILD_OF_E": 2}
 _ASSIGNED_KEEP_TIERS = frozenset(
     {"tier3_remainder", "unresolved_remainder", "unmatched", "banchi_split_deferred"}
 )
+AUDIT_REJECTED_COLUMNS: tuple[str, ...] = (
+    "municipality",
+    "postcode",
+    "town_raw",
+    "target_category",
+    "target_reason",
+    "hint",
+    "verdict_ref",
+    "estat_year",
+    "mlit_isj_version",
+    "mlit_oaza_isj_version",
+    "notes",
+)
+_VALID_SOURCE_LIMIT_REASONS: frozenset[str] = frozenset(
+    r_key
+    for spec in CATEGORY_SPECS
+    if spec["key"] == "source_limit"
+    for r_key, _ in spec["reasons"]
+)
+AuditRejectedKey = tuple[str, str, str]
+
+
+@dataclass(frozen=True)
+class AuditRejectedEntry:
+    """Machine-readable audit ledger row for previously rejected planned candidates (Rule A-5)."""
+
+    municipality: str
+    postcode: str
+    town_raw: str
+    target_category: str
+    target_reason: str
+    hint: str
+    verdict_ref: str
+    estat_year: str
+    mlit_isj_version: str
+    mlit_oaza_isj_version: str
+    notes: str = ""
+
+    @property
+    def key(self) -> AuditRejectedKey:
+        """Return exact lookup key (municipality, postcode, town_raw)."""
+        return (self.municipality, self.postcode, self.town_raw)
+
+
+def load_audit_rejected(
+    path: Path = AUDIT_REJECTED_PATH,
+) -> dict[AuditRejectedKey, AuditRejectedEntry]:
+    """Load and validate config/audit/rejected.csv preserving leading zeros on codes.
+
+    例: docs/audit/planned-144-verdict.md で一次データ・空間監査により却下確定済みの
+    8自治体17行（01206 阿寒町雄別横山, 01428 馬追, 01648 止若内, 03366 川尻40・41地割,
+    15210 赤谷/室島/高倉/小脇, 23215 青塚, 42212 大島町中央地区, 44204 日田市7町）を
+    機械可読に保持し、最終分類段階でのみ planned -> source_limit へ振り替える。
+    """
+    if not path.is_file():
+        raise FileNotFoundError(f"Audit rejected ledger not found: {path}")
+
+    entries: dict[AuditRejectedKey, AuditRejectedEntry] = {}
+    with path.open("r", encoding="utf-8-sig", newline="") as fh:
+        reader = csv.DictReader(fh)
+        header = tuple(reader.fieldnames or ())
+        if header != AUDIT_REJECTED_COLUMNS:
+            raise ValueError(
+                f"Invalid header in {path}: expected {AUDIT_REJECTED_COLUMNS}, got {header}"
+            )
+        for line_no, raw in enumerate(reader, start=2):
+            muni = (raw.get("municipality") or "").strip()
+            if not muni or muni.startswith("#"):
+                continue
+            postcode = (raw.get("postcode") or "").strip()
+            town_raw = (raw.get("town_raw") or "").strip()
+            target_category = (raw.get("target_category") or "").strip()
+            target_reason = (raw.get("target_reason") or "").strip()
+            hint = (raw.get("hint") or "").strip()
+            verdict_ref = (raw.get("verdict_ref") or "").strip()
+            estat_year = (raw.get("estat_year") or "").strip()
+            mlit_isj_version = (raw.get("mlit_isj_version") or "").strip()
+            mlit_oaza_isj_version = (raw.get("mlit_oaza_isj_version") or "").strip()
+            notes = (raw.get("notes") or "").strip()
+
+            if not (muni.isascii() and muni.isdigit() and len(muni) == 5):
+                raise ValueError(f"{path}:{line_no}: invalid municipality code {muni!r}")
+            if not (postcode.isascii() and postcode.isdigit() and len(postcode) == 7):
+                raise ValueError(f"{path}:{line_no}: invalid postcode {postcode!r}")
+            if not town_raw:
+                raise ValueError(f"{path}:{line_no}: empty town_raw")
+            if target_category != "source_limit":
+                raise ValueError(
+                    f"{path}:{line_no}: target_category must be 'source_limit', got {target_category!r}"
+                )
+            if target_reason not in _VALID_SOURCE_LIMIT_REASONS:
+                raise ValueError(
+                    f"{path}:{line_no}: invalid target_reason {target_reason!r} "
+                    f"(allowed: {sorted(_VALID_SOURCE_LIMIT_REASONS)})"
+                )
+            if not hint:
+                raise ValueError(f"{path}:{line_no}: empty hint")
+            if not verdict_ref:
+                raise ValueError(f"{path}:{line_no}: empty verdict_ref")
+            if not (estat_year and mlit_isj_version and mlit_oaza_isj_version):
+                raise ValueError(f"{path}:{line_no}: missing source data version metadata")
+
+            entry = AuditRejectedEntry(
+                municipality=muni,
+                postcode=postcode,
+                town_raw=town_raw,
+                target_category=target_category,
+                target_reason=target_reason,
+                hint=hint,
+                verdict_ref=verdict_ref,
+                estat_year=estat_year,
+                mlit_isj_version=mlit_isj_version,
+                mlit_oaza_isj_version=mlit_oaza_isj_version,
+                notes=notes,
+            )
+            if entry.key in entries:
+                raise ValueError(f"{path}:{line_no}: duplicate rejected key {entry.key!r}")
+            entries[entry.key] = entry
+    return entries
+
+
+def apply_audit_rejected_override(
+    cat: str,
+    reason: str,
+    hint: str,
+    cand: list[str],
+    share: int,
+    *,
+    municipality: str,
+    postcode: str,
+    town_raw: str,
+    rejected_map: Mapping[AuditRejectedKey, AuditRejectedEntry],
+) -> tuple[str, str, str, list[str], int, bool]:
+    """Reclassify a final-stage 'planned' row to 'source_limit' if present in rejected_map.
+
+    事前除外や行スキップは行わず、競合・空間評価を通常通り実行した結果が ``planned`` であり、
+    かつ ``(municipality, postcode, town_raw)`` が既却下台帳に完全一致した場合のみ振り替える。
+    """
+    if cat != "planned":
+        return cat, reason, hint, cand, share, False
+    entry = rejected_map.get((municipality, postcode, town_raw))
+    if entry is None:
+        return cat, reason, hint, cand, share, False
+    if entry.target_reason == "single_parent":
+        return (
+            entry.target_category,
+            entry.target_reason,
+            entry.hint,
+            cand[:3],
+            max(share, 2),
+            True,
+        )
+    return entry.target_category, entry.target_reason, entry.hint, [], 0, True
+
+
+def find_unused_audit_rejected_keys(
+    matched_keys: Iterable[AuditRejectedKey],
+    rejected_map: Mapping[AuditRejectedKey, AuditRejectedEntry],
+) -> list[AuditRejectedKey]:
+    """Return sorted keys present in rejected_map that did not match any planned row."""
+    matched_set = set(matched_keys)
+    return sorted(k for k in rejected_map if k not in matched_set)
 
 
 def _core(text: str) -> str:
@@ -604,8 +769,12 @@ def _classify_unmatched_row(
     )
 
 
-def _process_pref(pref_code: str) -> dict[str, Any]:
+def _process_pref(
+    pref_code: str,
+    rejected_path: Path = AUDIT_REJECTED_PATH,
+) -> dict[str, Any]:
     """Run pipeline for one prefecture and classify all unmapped postal rows."""
+    rejected_map = load_audit_rejected(rejected_path)
     spec = resolve_region(pref=pref_code, postal_zip_path=RAW_DIR / "utf_ken_all.zip")
 
     with tempfile.TemporaryDirectory(prefix=f"jp_audit_{pref_code}_") as td:
@@ -766,6 +935,7 @@ def _process_pref(pref_code: str) -> dict[str, Any]:
     cat_counts: Counter[str] = Counter()
     reason_counts: Counter[str] = Counter()
     unused_remainder_rows = 0
+    matched_rejected_keys: set[AuditRejectedKey] = set()
     items: list[dict[str, Any]] = []
 
     for ps in postal_status:
@@ -822,6 +992,22 @@ def _process_pref(pref_code: str) -> dict[str, Any]:
         else:
             continue
 
+        # Final classification stage (Rule A-5): reclassify verified rejected planned items only
+        # after normal candidate/conflict/spatial evaluation has completed.
+        cat, reason, hint, cand, share, rejected_applied = apply_audit_rejected_override(
+            cat,
+            reason,
+            hint,
+            cand,
+            share,
+            municipality=m,
+            postcode=ps.postcode,
+            town_raw=ps.town_raw,
+            rejected_map=rejected_map,
+        )
+        if rejected_applied:
+            matched_rejected_keys.add((m, ps.postcode, ps.town_raw))
+
         cat_counts[cat] += 1
         reason_counts[reason] += 1
         items.append(
@@ -854,6 +1040,7 @@ def _process_pref(pref_code: str) -> dict[str, Any]:
         "cat_counts": dict(cat_counts),
         "reason_counts": dict(reason_counts),
         "unused_remainder_rows": unused_remainder_rows,
+        "matched_rejected_keys": sorted(matched_rejected_keys),
         "items": items,
     }
 
@@ -946,6 +1133,7 @@ def main(argv: list[str] | None = None) -> None:
     total_cats: Counter[str] = Counter()
     total_reasons: Counter[str] = Counter()
     all_items: list[dict[str, Any]] = []
+    all_matched_rejected: set[AuditRejectedKey] = set()
 
     for r in results:
         for k, v in r["cat_counts"].items():
@@ -953,6 +1141,17 @@ def main(argv: list[str] | None = None) -> None:
         for k, v in r["reason_counts"].items():
             total_reasons[k] += int(v)
         all_items.extend(r["items"])
+        for mk in r.get("matched_rejected_keys", ()):
+            all_matched_rejected.add((str(mk[0]), str(mk[1]), str(mk[2])))
+
+    rejected_map = load_audit_rejected(AUDIT_REJECTED_PATH)
+    unused_rejected = find_unused_audit_rejected_keys(all_matched_rejected, rejected_map)
+    if unused_rejected:
+        print(
+            f"WARNING: {len(unused_rejected)} unused key(s) in {AUDIT_REJECTED_PATH}: "
+            f"{unused_rejected}",
+            flush=True,
+        )
 
     categories_payload: list[dict[str, Any]] = []
     for spec in CATEGORY_SPECS:

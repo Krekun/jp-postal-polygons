@@ -1931,6 +1931,154 @@ def _run_pass27_postal_prefix_strip(
     return remaining
 
 
+# A4 (M-19): 青森県平川市 (02210) 4大字限定の N:1 小字→大字集約対象マップ。
+# 郵便側が小字単位（utf_ken_all.csv 列12 multi_town_flag == 1、計35行）、e-Stat 側が大字単位
+# （大字広船 / 大字小国 / 大字葛川 / 大字切明）の粒度差に対し、番号ごとの全構成小字行の親名一致・
+# multi_town_flag==True・multi_postcode_flag==False・兄弟番号不在・既割当非衝突・
+# 親面内への他番号 MLIT 点非混入を全件検証してから親大字を採用する。
+HIRAKAWA_N1_KOAZA_PARENTS: dict[tuple[str, str], str] = {
+    ("02210", "0360131"): "広船",
+    ("02210", "0360171"): "小国",
+    ("02210", "0360172"): "葛川",
+    ("02210", "0360173"): "切明",
+}
+HIRAKAWA_N1_TARGET_MUNIS: frozenset[str] = frozenset(m for m, _ in HIRAKAWA_N1_KOAZA_PARENTS)
+
+
+def _run_pass28_hirakawa_n1_koaza_aggregate(
+    still_unmatched: list[tuple[int, EstatFeatureMeta]],
+    postal_rows: Sequence[ParsedPostalRow],
+    ward_names: Mapping[str, str],
+    records_by_idx: dict[int, CrosswalkRecord],
+    feature_mlit_postcodes: Mapping[tuple[str, int], set[str]] | None = None,
+) -> list[tuple[int, EstatFeatureMeta]]:
+    """Aggregate Hirakawa (02210) 4-parent N:1 koaza rows onto their parent oaza feature.
+
+    crosswalk には元フィーチャ（key_code）につき1回のみ割当を記録し、構成小字行数（N行）による
+    人口多重配分を防止する。MLIT 空間検査結果（feature_mlit_postcodes）が未提供または対象
+    フィーチャ未検査の場合を含め、いずれかのガード条件から逸脱した場合はフェイルクローズで自動保留とする。
+    """
+    if not still_unmatched or feature_mlit_postcodes is None:
+        return still_unmatched
+
+    unmatched_munis = {feat.municipality for _, feat in still_unmatched}
+    target_munis = unmatched_munis & HIRAKAWA_N1_TARGET_MUNIS
+    if not target_munis:
+        return still_unmatched
+
+    rows_by_muni: dict[str, list[ParsedPostalRow]] = defaultdict(list)
+    rows_by_muni_pc: dict[tuple[str, str], list[ParsedPostalRow]] = defaultdict(list)
+    for row in postal_rows:
+        if row.municipality in target_munis:
+            rows_by_muni[row.municipality].append(row)
+            rows_by_muni_pc[(row.municipality, row.postcode)].append(row)
+
+    assigned_pcs_by_muni: dict[str, set[str]] = defaultdict(set)
+    assigned_oazas_by_muni: dict[str, set[str]] = defaultdict(set)
+    for rec in records_by_idx.values():
+        if rec.municipality not in target_munis:
+            continue
+        if rec.postcode:
+            assigned_pcs_by_muni[rec.municipality].add(rec.postcode)
+        if rec.s_name_norm:
+            stripped = _LEADING_OAZA_RE.sub("", rec.s_name_norm)
+            if stripped:
+                assigned_oazas_by_muni[rec.municipality].add(stripped)
+
+    unmatched_by_muni_oaza: dict[tuple[str, str], list[tuple[int, EstatFeatureMeta]]] = defaultdict(
+        list
+    )
+    for idx, feat in still_unmatched:
+        if feat.municipality in target_munis and feat.s_name_norm:
+            oaza = _LEADING_OAZA_RE.sub("", feat.s_name_norm)
+            if oaza:
+                unmatched_by_muni_oaza[(feat.municipality, oaza)].append((idx, feat))
+
+    matched_indices: set[int] = set()
+    for (m, target_pc), parent_name in sorted(HIRAKAWA_N1_KOAZA_PARENTS.items()):
+        if m not in target_munis:
+            continue
+        parent_norm = normalize_text(parent_name)
+
+        # 1. Existing assignment conflict guard (postcode or parent oaza already assigned)
+        if target_pc in assigned_pcs_by_muni[m] or parent_norm in assigned_oazas_by_muni[m]:
+            continue
+
+        # 2. All constituent postal rows for target_pc must be N>=2 normal koaza rows
+        #    with multi_town_flag==True, multi_postcode_flag==False, and parent_norm prefix.
+        pc_rows = rows_by_muni_pc.get((m, target_pc), [])
+        if len(pc_rows) < 2:
+            continue
+        all_constituents_valid = True
+        for pr in pc_rows:
+            base_stripped = _LEADING_OAZA_RE.sub("", pr.base_town_norm)
+            if (
+                pr.category != "normal"
+                or not pr.multi_town_flag
+                or pr.multi_postcode_flag
+                or not base_stripped.startswith(parent_norm)
+                or len(base_stripped) <= len(parent_norm)
+            ):
+                all_constituents_valid = False
+                break
+        if not all_constituents_valid:
+            continue
+
+        # 3. Sibling postcode absence guard: no other non-floor/non-remainder postcode in
+        #    municipality m may share parent_norm as exact name or prefix.
+        has_sibling_pc = False
+        for other in rows_by_muni[m]:
+            if other.postcode == target_pc or other.category in ("building_floor", "remainder"):
+                continue
+            other_names = (
+                other.base_town_norm,
+                *other.expanded_towns_norm,
+                *other.whole_chomes_norm,
+            )
+            for oname in other_names:
+                ostripped = _LEADING_OAZA_RE.sub("", oname)
+                if ostripped == parent_norm or ostripped.startswith(parent_norm):
+                    has_sibling_pc = True
+                    break
+            if has_sibling_pc:
+                break
+        if has_sibling_pc:
+            continue
+
+        # 4. Target parent e-Stat feature lookup: must map to exactly 1 feature (1 source_row / 1 key_code)
+        #    so population.py never double-counts across multiple source_rows sharing one key_code.
+        cand_feats = unmatched_by_muni_oaza.get((m, parent_norm), [])
+        if len(cand_feats) != 1:
+            continue
+
+        idx, feat = cand_feats[0]
+
+        # 5. Foreign MLIT point non-contamination guard inside parent polygon (fail-closed:
+        #    missing key means spatial verification did not complete -> defer).
+        feat_key = (m, feat.source_row)
+        if feat_key not in feature_mlit_postcodes:
+            continue
+        if feature_mlit_postcodes[feat_key] - {target_pc}:
+            continue
+
+        # 6. Record assignment ONCE for the single parent feature to prevent population double-counting.
+        ward_name = ward_names.get(m, "")
+        records_by_idx[idx] = _make_record(
+            feat,
+            ward_name,
+            target_pc,
+            "tier2_oaza_parent",
+            f"hirakawa_n1_koaza_parent:{parent_norm}",
+        )
+        matched_indices.add(idx)
+        assigned_pcs_by_muni[m].add(target_pc)
+        assigned_oazas_by_muni[m].add(parent_norm)
+
+    if not matched_indices:
+        return still_unmatched
+    return [(idx, feat) for idx, feat in still_unmatched if idx not in matched_indices]
+
+
 def build_postal_status_records(
     crosswalk: Sequence[CrosswalkRecord],
     postal_rows: Sequence[ParsedPostalRow],
@@ -2072,7 +2220,15 @@ def quarantine_suspicious_remainders(
         for ps in postal_status
         if ps.status == "unmatched"
         and ps.category not in ("building_floor", "remainder", "homonym_touri")
-    } - ichien_munis
+    }
+    # A4 (M-19) のみを理由に既存の M-12 隔離が解除され、無関係な残余面が tier3_remainder へ
+    # 流出するのを防ぐため、A4 集約が適用された自治体も M-12 隔離対象に維持する。
+    a4_munis = {
+        rec.municipality
+        for rec in crosswalk
+        if rec.match_rule.startswith("hirakawa_n1_koaza_parent:")
+    }
+    suspicious_munis = (suspicious_munis | a4_munis) - ichien_munis
 
     quarantined_features = 0
     quarantined_munis: set[str] = set()
@@ -2110,6 +2266,7 @@ def run_matching(
     postal_rows: list[ParsedPostalRow],
     overrides: Mapping[OverrideKey, dict[str, str]],
     wards: dict[str, str] | None = None,
+    feature_mlit_postcodes: Mapping[tuple[str, int], set[str]] | None = None,
 ) -> tuple[list[CrosswalkRecord], list[PostalStatusRecord]]:
     """Run deterministic matching across all e-Stat features and Japan Post rows."""
     ward_names: dict[str, str] = dict(wards) if wards else {}
@@ -2374,6 +2531,15 @@ def run_matching(
         postal_rows=postal_rows,
         ward_names=ward_names,
         records_by_idx=records_by_idx,
+    )
+
+    # Pass 2.8 (M-19 / A4): Hirakawa (02210) 4-parent N:1 koaza -> oaza aggregation
+    still_unmatched = _run_pass28_hirakawa_n1_koaza_aggregate(
+        still_unmatched=still_unmatched,
+        postal_rows=postal_rows,
+        ward_names=ward_names,
+        records_by_idx=records_by_idx,
+        feature_mlit_postcodes=feature_mlit_postcodes,
     )
 
     # Pass 3: Tier 3 remainder fallback or unmatched.

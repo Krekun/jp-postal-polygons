@@ -412,6 +412,7 @@ class ParsedPostalRow:
     is_other_catchall: bool = False
     chome_presence_filter: str = ""
     direction_suffix_filter: str = ""
+    multi_town_flag: bool = False
 
 
 def parse_postal_row(row: list[str]) -> ParsedPostalRow:
@@ -422,6 +423,8 @@ def parse_postal_row(row: list[str]) -> ParsedPostalRow:
     city_name = row[7].strip()
     town_raw = row[8].strip()
     multi_postcode_flag = row[9].strip() == "1"
+    # utf_ken_all.csv 列12 (0-indexed): 1郵便番号が複数町域を表すフラグ（例: 02210 平川市 広船/小国/葛川/切明）
+    multi_town_flag = len(row) > 12 and row[12].strip() == "1"
 
     base_raw, paren_detail, has_paren = _split_paren(town_raw)
     base_town_norm = normalize_text(base_raw)
@@ -438,6 +441,7 @@ def parse_postal_row(row: list[str]) -> ParsedPostalRow:
             base_town_norm=base_town_norm,
             expanded_towns_norm=(),
             paren_detail="",
+            multi_town_flag=multi_town_flag,
         )
 
     if not has_paren:
@@ -453,6 +457,7 @@ def parse_postal_row(row: list[str]) -> ParsedPostalRow:
             base_town_norm=base_town_norm,
             expanded_towns_norm=chiwari_expanded or (base_town_norm,),
             paren_detail="",
+            multi_town_flag=multi_town_flag,
         )
 
     detail_nfkc = _WHITESPACE_RE.sub("", unicodedata.normalize("NFKC", paren_detail))
@@ -470,6 +475,7 @@ def parse_postal_row(row: list[str]) -> ParsedPostalRow:
             base_town_norm=base_town_norm,
             expanded_towns_norm=(base_town_norm,),
             paren_detail=paren_detail,
+            multi_town_flag=multi_town_flag,
         )
 
     if _BUILDING_FLOOR_RE.search(detail_nfkc):
@@ -484,6 +490,7 @@ def parse_postal_row(row: list[str]) -> ParsedPostalRow:
             base_town_norm=base_town_norm,
             expanded_towns_norm=(),
             paren_detail=paren_detail,
+            multi_town_flag=multi_town_flag,
         )
 
     if detail_nfkc in ("丁目",):
@@ -499,6 +506,7 @@ def parse_postal_row(row: list[str]) -> ParsedPostalRow:
             expanded_towns_norm=(base_town_norm,),
             paren_detail=paren_detail,
             chome_presence_filter="with_chome",
+            multi_town_flag=multi_town_flag,
         )
 
     if detail_nfkc in ("番地",):
@@ -514,6 +522,7 @@ def parse_postal_row(row: list[str]) -> ParsedPostalRow:
             expanded_towns_norm=(base_town_norm,),
             paren_detail=paren_detail,
             chome_presence_filter="without_chome",
+            multi_town_flag=multi_town_flag,
         )
 
     chome_numbers = _parse_chome_only_numbers(detail_nfkc)
@@ -530,6 +539,7 @@ def parse_postal_row(row: list[str]) -> ParsedPostalRow:
             base_town_norm=base_town_norm,
             expanded_towns_norm=expanded,
             paren_detail=paren_detail,
+            multi_town_flag=multi_town_flag,
         )
 
     touri_keywords = (
@@ -549,6 +559,7 @@ def parse_postal_row(row: list[str]) -> ParsedPostalRow:
             base_town_norm=base_town_norm,
             expanded_towns_norm=(),
             paren_detail=paren_detail,
+            multi_town_flag=multi_town_flag,
         )
 
     # 札幌市白石区「南郷通（南）/（北）」「本通（南）/（北）」・石川県七尾市「石崎町（東）/（西）」等の
@@ -587,4 +598,5 @@ def parse_postal_row(row: list[str]) -> ParsedPostalRow:
         partial_chome_rules=partial_chome_rules,
         is_other_catchall=is_other_catchall,
         direction_suffix_filter=direction_filter,
+        multi_town_flag=multi_town_flag,
     )

@@ -1,0 +1,18 @@
+municipality,postcode,town_raw,target_category,target_reason,hint,verdict_ref,estat_year,mlit_isj_version,mlit_oaza_isj_version,notes
+01206,0850224,阿寒町雄別横山,source_limit,no_counterpart,候補区域「阿寒町雄別」は雄別系代表点を含み雄別横山専用の範囲と確定できない,docs/audit/planned-144-verdict.md#idx=0,2020,20.0a,19.0b,一次データ・空間監査で却下確定（012062580 阿寒町雄別）
+01428,0691321,馬追,source_limit,no_counterpart,候補区域「馬追台」は別地名であり字馬追との同域対照および位置データがない,docs/audit/planned-144-verdict.md#idx=28,2020,20.0a,19.0b,一次データ・空間監査で却下確定（014280440 馬追台）
+01648,0894306,止若内,source_limit,no_counterpart,候補区域「字止若」には他字の代表点が含まれ止若内専用と確定できない,docs/audit/planned-144-verdict.md#idx=57,2020,20.0a,19.0b,一次データ・空間監査で却下確定（016480260 字止若）
+03366,0295512,川尻４０地割、川尻４１地割,source_limit,single_parent,同名区域「川尻」の別図形に他郵便番号の地点が混在し地割境界を分離できない,docs/audit/planned-144-verdict.md#idx=67,2020,20.0a,19.0b,一次データ・空間監査で却下確定（033660100/033660110 川尻）
+15210,9480213,赤谷,source_limit,single_parent,区域「赤谷癸」内に別郵便番号（越ケ沢）の地点があり境界を分離できない,docs/audit/planned-144-verdict.md#idx=92,2020,20.0a,19.0b,一次データ・空間監査で却下確定（152100550 赤谷癸）
+15210,9480216,室島,source_limit,single_parent,区域「室島乙」内に複数町域の地点が混在し室島単独の境界を分離できない,docs/audit/planned-144-verdict.md#idx=94,2020,20.0a,19.0b,一次データ・空間監査で却下確定（152100580 室島乙）
+15210,9480217,高倉,source_limit,single_parent,高倉戊の代表点が室島乙側に含まれ独立区域の帰属を位置データで裏付けられない,docs/audit/planned-144-verdict.md#idx=95,2020,20.0a,19.0b,一次データ・空間監査で却下確定（152100600 高倉戊）
+15210,9480218,小脇,source_limit,single_parent,小脇丁の代表点が室島乙側に含まれ独立区域の帰属を位置データで裏付けられない,docs/audit/planned-144-verdict.md#idx=96,2020,20.0a,19.0b,一次データ・空間監査で却下確定（152100590 小脇丁）
+23215,4840945,青塚,source_limit,no_counterpart,候補区域「青塚新町」の地点はすべて青塚新町であり青塚との同域対照がない,docs/audit/planned-144-verdict.md#idx=107,2020,20.0a,19.0b,一次データ・空間監査で却下確定（23215015004 青塚新町）
+42212,8572405,大島町中央地区,source_limit,single_parent,区域「大島町中央」内に別郵便番号（馬込）の地点が混在し分離できない,docs/audit/planned-144-verdict.md#idx=128,2020,20.0a,19.0b,一次データ・空間監査で却下確定（42212048004 大島町中央）
+44204,8770062,上野町,source_limit,single_parent,通称町域であり親大字を複数郵便番号が共有しているため分離できない,docs/audit/planned-144-verdict.md#idx=132,2020,20.0a,19.0b,一次データ・空間監査で却下確定（442040420 大字上野 / 442040410 大字高瀬）
+44204,8770086,二串町,source_limit,single_parent,区域「大字二串」を君迫町など複数郵便番号が共有しており分離できない,docs/audit/planned-144-verdict.md#idx=135,2020,20.0a,19.0b,一次データ・空間監査で却下確定（442040430 大字二串）
+44204,8770089,山田町,source_limit,single_parent,通称町域であり大字渡里等と重なるため大字山田だけでは範囲を確定できない,docs/audit/planned-144-verdict.md#idx=137,2020,20.0a,19.0b,一次データ・空間監査で却下確定（442040450 大字山田）
+44204,8771103,鶴河内町,source_limit,single_parent,区域「大字鶴河内」を上宮町・鶴城町など複数郵便番号が共有しており分離できない,docs/audit/planned-144-verdict.md#idx=138,2020,20.0a,19.0b,一次データ・空間監査で却下確定（442040530 大字鶴河内）
+44204,8771233,三和団地,source_limit,single_parent,区域「大字三和」を複数郵便番号が共有しており団地専用の境界がない,docs/audit/planned-144-verdict.md#idx=139,2020,20.0a,19.0b,一次データ・空間監査で却下確定（442040460 大字三和）
+44204,8771361,有田町,source_limit,single_parent,区域「大字有田」を複数郵便番号が共有しており有田町単独の境界がない,docs/audit/planned-144-verdict.md#idx=140,2020,20.0a,19.0b,一次データ・空間監査で却下確定（442040490 大字有田）
+44204,8771384,羽田町,source_limit,single_parent,区域「大字羽田」を複数郵便番号が共有しており羽田町単独の境界がない,docs/audit/planned-144-verdict.md#idx=141,2020,20.0a,19.0b,一次データ・空間監査で却下確定（442040510 大字羽田）

@@ -18,6 +18,7 @@ REGIONS_CONFIG_PATH: Path = ROOT_DIR / "config" / "regions.json"
 SOURCES_CONFIG_PATH: Path = ROOT_DIR / "config" / "sources.json"
 MUNICIPALITY_CROSSWALK_PATH: Path = ROOT_DIR / "config" / "municipality_crosswalk.csv"
 OVERRIDES_DIR: Path = ROOT_DIR / "config" / "overrides"
+AUDIT_REJECTED_PATH: Path = ROOT_DIR / "config" / "audit" / "rejected.csv"
 OUTPUT_ROOT: Path = ROOT_DIR / "output"
 REGIONS_INDEX_PATH: Path = OUTPUT_ROOT / "regions_index.json"
 
